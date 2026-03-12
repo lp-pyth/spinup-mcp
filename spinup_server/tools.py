@@ -1,11 +1,22 @@
 from __future__ import annotations
 
 from spinup_server.config import SpinupConfig
-from spinup_server.confirmation import request_confirmation
 from spinup_server.services import porkbun, cloudflare
 
 
 STANDARD_TLDS = [".com", ".io", ".dev", ".co", ".xyz", ".app", ".net", ".sh"]  # Porkbun rate-limits checks; .ai ~$70/yr, skip
+
+
+async def list_domains(c: SpinupConfig) -> str:
+    domains = await porkbun.list_domains(c.porkbun_api_key, c.porkbun_secret_key)
+    if not domains:
+        return "No domains found in your Porkbun account."
+    lines = [f"{len(domains)} domain(s) in your Porkbun account:\n"]
+    for d in domains:
+        status = d.get("status", "unknown")
+        expires = d.get("expireDate", "?")[:10]
+        lines.append(f"  {d['domain']}  —  {status}  (expires {expires})")
+    return "\n".join(lines)
 
 
 async def check_domain(domain: str, c: SpinupConfig) -> str:
@@ -60,33 +71,28 @@ async def find_domain(names: list[str], c: SpinupConfig, ctx: object | None = No
     return "\n".join(lines)
 
 
-async def register_domain(domain: str, c: SpinupConfig, years: int = 1) -> str:
+async def register_domain(domain: str, c: SpinupConfig, confirm: bool = False) -> str:
     avail = await porkbun.check_availability(domain, c.porkbun_api_key, c.porkbun_secret_key)
     if not avail["available"]:
         return f'Domain "{domain}" is not available for registration.'
 
-    price_str = avail["price"] or "see Porkbun"
+    price_str = avail["price"] or "unknown"
     price_cents = avail["price_cents"]
     min_duration = avail.get("min_duration", 1)
-    total = f"${float(price_str) * min_duration:.2f}" if avail["price"] else "see Porkbun"
+    total = f"${float(price_str) * min_duration:.2f}" if avail["price"] else "unknown"
 
-    confirmed = await request_confirmation(
-        title="Register Domain",
-        description=f'This will register "{domain}" and charge your Porkbun account.',
-        details={
-            "Domain": domain,
-            "Price": f"${price_str}/yr",
-            "Min. duration": f"{min_duration} year(s)",
-            "Total charged now": total,
-            "Charged to": "Your Porkbun account payment method",
-        },
-    )
-    if not confirmed:
-        return "Domain registration cancelled by user."
+    if not confirm:
+        return (
+            f'Ready to register "{domain}".\n\n'
+            f'  Price:   ${price_str}/yr\n'
+            f'  Duration: {min_duration} year(s)\n'
+            f'  Total:   {total} — charged to your Porkbun account\n\n'
+            f'Reply "yes" to confirm, or "no" to cancel.'
+        )
 
     await porkbun.register_domain(domain, c.porkbun_api_key, c.porkbun_secret_key, price_cents or 0)
 
-    lines = [f'Domain "{domain}" registered successfully!']
+    lines = [f'✓ Domain "{domain}" registered!']
 
     if c.cloudflare_api_token and c.cloudflare_account_id:
         try:
@@ -96,15 +102,15 @@ async def register_domain(domain: str, c: SpinupConfig, years: int = 1) -> str:
                 zone = {"zone_id": created["zone_id"], "status": "pending", "nameservers": created["nameservers"]}
             await porkbun.update_nameservers(domain, zone["nameservers"], c.porkbun_api_key, c.porkbun_secret_key)
             ns = ", ".join(zone["nameservers"])
-            lines.append(f'Cloudflare zone created (ID: {zone["zone_id"]})')
-            lines.append(f"Nameservers set to: {ns}")
-            lines.append("\nDNS propagation may take 5-30 minutes. Use get_status to check.")
+            lines.append(f'✓ Cloudflare zone created (ID: {zone["zone_id"]})')
+            lines.append(f'✓ Nameservers set to: {ns}')
+            lines.append('\nDNS propagation may take 5-30 minutes. Use get_status to check.')
         except Exception as e:
-            lines.append(f"\nCloudflare setup failed: {e}")
-            lines.append("Domain is registered. Add Cloudflare keys to keys.env and run create_zone manually.")
+            lines.append(f'\nCloudflare setup failed: {e}')
+            lines.append('Domain is registered. Add Cloudflare keys to keys.env and run create_zone manually.')
     else:
-        lines.append("\nNo Cloudflare keys found — domain registered but DNS not configured.")
-        lines.append("Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID to keys.env, then run create_zone.")
+        lines.append('\nNo Cloudflare keys configured — domain registered but DNS not set up.')
+        lines.append('Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID to keys.env, then run create_zone.')
 
     return "\n".join(lines)
 
@@ -206,15 +212,13 @@ async def get_status(domain: str, c: SpinupConfig) -> str:
     return "\n".join(lines)
 
 
-async def teardown(domain: str, c: SpinupConfig) -> str:
-    confirmed = await request_confirmation(
-        title="Tear Down",
-        description=f'This will delete the Cloudflare zone and Pages project for "{domain}". This cannot be undone.',
-        details={"Domain": domain, "Action": "Delete Cloudflare zone + Pages project"},
-        confirm_label="Delete Everything",
-    )
-    if not confirmed:
-        return "Teardown cancelled by user."
+async def teardown(domain: str, c: SpinupConfig, confirm: bool = False) -> str:
+    if not confirm:
+        return (
+            f'This will permanently delete the Cloudflare zone and Pages project for "{domain}".\n\n'
+            f'Reply "yes" to confirm teardown, or "no" to cancel.'
+        )
+
 
     project_name = domain.replace(".", "-")
     errors: list[str] = []

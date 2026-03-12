@@ -51,3 +51,8 @@ async def update_nameservers(domain: str, nameservers: list[str], api_key: str, 
 async def get_nameservers(domain: str, api_key: str, secret_key: str) -> list[str]:
     data = await _post(f"/domain/getNameServers/{domain}", api_key, secret_key)
     return data.get("ns", [])
+
+
+async def list_domains(api_key: str, secret_key: str) -> list[dict]:
+    data = await _post("/domain/listAll", api_key, secret_key, {"start": "0"})
+    return data.get("domains", [])

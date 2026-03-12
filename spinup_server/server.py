@@ -24,6 +24,12 @@ def _get_config() -> SpinupConfig:
 
 
 @mcp.tool()
+async def list_domains() -> str:
+    """List all domains registered in your Porkbun account with their status and expiry dates."""
+    return await tools.list_domains(_get_config())
+
+
+@mcp.tool()
 async def check_domain(domain: str) -> str:
     """Check if a single domain is available for registration and get its price."""
     return await tools.check_domain(domain, _get_config())
@@ -36,10 +42,10 @@ async def find_domain(ctx: Context, names: list[str]) -> str:
 
 
 @mcp.tool()
-async def register_domain(domain: str, years: int = 1) -> str:
-    """Register a domain via Porkbun, create Cloudflare zone, and set nameservers.
-    Opens a browser window for the user to confirm before charging."""
-    return await tools.register_domain(domain, _get_config(), years)
+async def register_domain(domain: str, confirm: bool = False) -> str:
+    """Register a domain via Porkbun, then create a Cloudflare zone and set nameservers.
+    First call without confirm=True to show the price. Only proceeds with the purchase when confirm=True — always show the user the price and ask before setting confirm=True."""
+    return await tools.register_domain(domain, _get_config(), confirm)
 
 
 @mcp.tool()
@@ -67,10 +73,10 @@ async def get_status(domain: str) -> str:
 
 
 @mcp.tool()
-async def teardown(domain: str) -> str:
+async def teardown(domain: str, confirm: bool = False) -> str:
     """Remove Cloudflare zone and Pages project for a domain.
-    Opens a browser window for the user to confirm before deleting."""
-    return await tools.teardown(domain, _get_config())
+    First call without confirm=True to show what will be deleted. Only deletes when confirm=True — always ask the user before setting confirm=True."""
+    return await tools.teardown(domain, _get_config(), confirm)
 
 
 def main() -> None:
