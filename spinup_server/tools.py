@@ -5,6 +5,9 @@ from spinup_server.confirmation import request_confirmation
 from spinup_server.services import porkbun, cloudflare
 
 
+STANDARD_TLDS = [".com", ".io", ".ai", ".dev", ".co"]  # Porkbun rate-limits to ~1 check/10s
+
+
 async def check_domain(domain: str, c: SpinupConfig) -> str:
     result = await porkbun.check_availability(domain, c.porkbun_api_key, c.porkbun_secret_key)
     if result["available"]:
@@ -13,39 +16,97 @@ async def check_domain(domain: str, c: SpinupConfig) -> str:
     return f'Domain "{domain}" is not available.'
 
 
+async def find_domain(names: list[str], c: SpinupConfig, ctx: object | None = None) -> str:
+    """Check multiple name variations across all standard TLDs sequentially."""
+    import asyncio
+
+    def clean(n: str) -> str:
+        return n.lower().strip().rstrip(".").split(".")[0]
+
+    clean_names = [clean(n) for n in names if n.strip()]
+    combos = [(name, tld) for name in clean_names for tld in STANDARD_TLDS]
+    total = len(combos)
+
+    available: list[tuple[str, str | None]] = []
+    taken: list[str] = []
+
+    for i, (name, tld) in enumerate(combos):
+        domain = f"{name}{tld}"
+
+        if ctx and hasattr(ctx, "report_progress"):
+            await ctx.report_progress(i, total, f"Checking {domain}...")  # type: ignore
+
+        try:
+            result = await porkbun.check_availability(domain, c.porkbun_api_key, c.porkbun_secret_key)
+            if result["available"]:
+                available.append((domain, result.get("price")))
+            else:
+                taken.append(domain)
+        except Exception:
+            taken.append(domain)
+
+        if i < total - 1:
+            await asyncio.sleep(2)  # Porkbun rate limit: stay safe with 2s between calls
+
+    if not available:
+        return "No available domains found for any of those names. Suggest different names and I'll check again."
+
+    lines = ["Available:\n"]
+    for domain, price in available:
+        lines.append(f"  ✓  {domain}  —  ${price}/yr" if price else f"  ✓  {domain}")
+
+    lines.append(f"\n({len(taken)} taken)")
+    lines.append("\nWhich one do you want to register, or shall I check more names?")
+    return "\n".join(lines)
+
+
 async def register_domain(domain: str, c: SpinupConfig, years: int = 1) -> str:
     avail = await porkbun.check_availability(domain, c.porkbun_api_key, c.porkbun_secret_key)
     if not avail["available"]:
         return f'Domain "{domain}" is not available for registration.'
 
+    price_str = avail["price"] or "see Porkbun"
+    price_cents = avail["price_cents"]
+    min_duration = avail.get("min_duration", 1)
+    total = f"${float(price_str) * min_duration:.2f}" if avail["price"] else "see Porkbun"
+
     confirmed = await request_confirmation(
         title="Register Domain",
-        description=f'This will register "{domain}" for {years} year(s). The cost is charged to your Porkbun account.',
+        description=f'This will register "{domain}" and charge your Porkbun account.',
         details={
             "Domain": domain,
-            "Price": f'{avail["price"] or "see Porkbun"} USD/year',
-            "Years": str(years),
+            "Price": f"${price_str}/yr",
+            "Min. duration": f"{min_duration} year(s)",
+            "Total charged now": total,
             "Charged to": "Your Porkbun account payment method",
         },
     )
     if not confirmed:
         return "Domain registration cancelled by user."
 
-    zone = await cloudflare.get_zone(domain, c.cloudflare_api_token, c.cloudflare_account_id)
-    if not zone:
-        created = await cloudflare.create_zone(domain, c.cloudflare_api_token, c.cloudflare_account_id)
-        zone = {"zone_id": created["zone_id"], "status": "pending", "nameservers": created["nameservers"]}
+    await porkbun.register_domain(domain, c.porkbun_api_key, c.porkbun_secret_key, price_cents or 0)
 
-    await porkbun.register_domain(domain, c.porkbun_api_key, c.porkbun_secret_key, years)
-    await porkbun.update_nameservers(domain, zone["nameservers"], c.porkbun_api_key, c.porkbun_secret_key)
+    lines = [f'Domain "{domain}" registered successfully!']
 
-    ns = ", ".join(zone["nameservers"])
-    return (
-        f'Domain "{domain}" registered successfully!\n'
-        f'Cloudflare zone created (ID: {zone["zone_id"]})\n'
-        f"Nameservers set to: {ns}\n\n"
-        "DNS propagation may take 5-30 minutes. Use get_status to check."
-    )
+    if c.cloudflare_api_token and c.cloudflare_account_id:
+        try:
+            zone = await cloudflare.get_zone(domain, c.cloudflare_api_token, c.cloudflare_account_id)
+            if not zone:
+                created = await cloudflare.create_zone(domain, c.cloudflare_api_token, c.cloudflare_account_id)
+                zone = {"zone_id": created["zone_id"], "status": "pending", "nameservers": created["nameservers"]}
+            await porkbun.update_nameservers(domain, zone["nameservers"], c.porkbun_api_key, c.porkbun_secret_key)
+            ns = ", ".join(zone["nameservers"])
+            lines.append(f'Cloudflare zone created (ID: {zone["zone_id"]})')
+            lines.append(f"Nameservers set to: {ns}")
+            lines.append("\nDNS propagation may take 5-30 minutes. Use get_status to check.")
+        except Exception as e:
+            lines.append(f"\nCloudflare setup failed: {e}")
+            lines.append("Domain is registered. Add Cloudflare keys to keys.env and run create_zone manually.")
+    else:
+        lines.append("\nNo Cloudflare keys found — domain registered but DNS not configured.")
+        lines.append("Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID to keys.env, then run create_zone.")
+
+    return "\n".join(lines)
 
 
 async def create_zone(domain: str, c: SpinupConfig) -> str:

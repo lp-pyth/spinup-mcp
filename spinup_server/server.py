@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-import sys
-from mcp.server.fastmcp import FastMCP
+import logging
+logging.getLogger("mcp").setLevel(logging.CRITICAL)
+logging.getLogger("httpx").setLevel(logging.CRITICAL)
+
+from mcp.server.fastmcp import FastMCP, Context
 
 from spinup_server.config import load_config, SpinupConfig
 from spinup_server import tools
@@ -22,8 +25,14 @@ def _get_config() -> SpinupConfig:
 
 @mcp.tool()
 async def check_domain(domain: str) -> str:
-    """Check if a domain is available for registration and get its price."""
+    """Check if a single domain is available for registration and get its price."""
     return await tools.check_domain(domain, _get_config())
+
+
+@mcp.tool()
+async def find_domain(ctx: Context, names: list[str]) -> str:
+    """Check name variations across .com .io .ai .dev .co — pass 2 names max (e.g. ['spinup', 'getspinup']). Porkbun enforces a rate limit so each check takes ~2s. Results take up to 20s — do not abort."""
+    return await tools.find_domain(names, _get_config(), ctx)
 
 
 @mcp.tool()
@@ -65,12 +74,6 @@ async def teardown(domain: str) -> str:
 
 
 def main() -> None:
-    try:
-        _get_config()
-    except FileNotFoundError as e:
-        print(str(e), file=sys.stderr)
-        print("Create ~/.spinup/config.json with your Cloudflare and Porkbun API keys.", file=sys.stderr)
-        sys.exit(1)
     mcp.run(transport="stdio")
 
 
