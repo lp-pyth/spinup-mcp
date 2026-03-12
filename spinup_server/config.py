@@ -8,6 +8,8 @@ KEYS_PATH = Path(__file__).parent.parent / "keys.env"
 
 @dataclass
 class SpinupConfig:
+    cloudflare_email: str = ""
+    cloudflare_global_api_key: str = ""
     cloudflare_api_token: str = ""
     cloudflare_account_id: str = ""
     porkbun_api_key: str = ""
@@ -28,6 +30,8 @@ def load_config() -> SpinupConfig:
             values[k.strip()] = v.strip()
 
     return SpinupConfig(
+        cloudflare_email=values.get("CLOUDFLARE_EMAIL", ""),
+        cloudflare_global_api_key=values.get("CLOUDFLARE_GLOBAL_API_KEY", ""),
         cloudflare_api_token=values.get("CLOUDFLARE_API_TOKEN", ""),
         cloudflare_account_id=values.get("CLOUDFLARE_ACCOUNT_ID", ""),
         porkbun_api_key=values.get("PORKBUN_API_KEY", ""),

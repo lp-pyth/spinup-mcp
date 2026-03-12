@@ -1,10 +1,51 @@
 from __future__ import annotations
 
-from spinup_server.config import SpinupConfig
+from spinup_server.config import SpinupConfig, KEYS_PATH
 from spinup_server.services import porkbun, cloudflare
 
 
+def _update_keys_env(key: str, value: str) -> None:
+    """Update or append a key=value line in keys.env."""
+    text = KEYS_PATH.read_text()
+    lines = text.splitlines()
+    new_lines = []
+    updated = False
+    for line in lines:
+        if line.startswith(f"{key}="):
+            new_lines.append(f"{key}={value}")
+            updated = True
+        else:
+            new_lines.append(line)
+    if not updated:
+        new_lines.append(f"{key}={value}")
+    KEYS_PATH.write_text("\n".join(new_lines) + "\n")
+
+
 STANDARD_TLDS = [".com", ".io", ".dev", ".co", ".xyz", ".app", ".net", ".sh"]  # Porkbun rate-limits checks; .ai ~$70/yr, skip
+
+
+async def setup_cloudflare(email: str, global_api_key: str) -> str:
+    """Use Global API Key to create a scoped token and auto-fill keys.env."""
+    accounts = await cloudflare.get_accounts(email, global_api_key)
+    if not accounts:
+        return "No Cloudflare accounts found. Double-check your email and Global API Key."
+
+    account = accounts[0]
+    account_id = account["id"]
+    account_name = account["name"]
+
+    token = await cloudflare.create_scoped_token(account_id, email, global_api_key)
+
+    _update_keys_env("CLOUDFLARE_API_TOKEN", token)
+    _update_keys_env("CLOUDFLARE_ACCOUNT_ID", account_id)
+
+    return (
+        f"✓ Cloudflare configured!\n\n"
+        f"  Account: {account_name}\n"
+        f"  Account ID: {account_id}\n"
+        f"  Scoped token: created and saved to keys.env\n\n"
+        f"The MCP server config has been updated. You can now run create_zone for your domain."
+    )
 
 
 async def list_domains(c: SpinupConfig) -> str:
@@ -118,21 +159,90 @@ async def register_domain(domain: str, c: SpinupConfig, confirm: bool = False) -
 async def create_zone(domain: str, c: SpinupConfig) -> str:
     existing = await cloudflare.get_zone(domain, c.cloudflare_api_token, c.cloudflare_account_id)
     if existing:
-        ns = ", ".join(existing["nameservers"])
-        return (
-            f'Zone already exists for "{domain}"\n'
-            f'Zone ID: {existing["zone_id"]}\n'
-            f'Status: {existing["status"]}\n'
-            f"Nameservers: {ns}"
-        )
-    zone = await cloudflare.create_zone(domain, c.cloudflare_api_token, c.cloudflare_account_id)
-    ns = ", ".join(zone["nameservers"])
-    return (
-        f'Cloudflare zone created for "{domain}"\n'
-        f'Zone ID: {zone["zone_id"]}\n'
-        f"Nameservers: {ns}\n\n"
-        "Update your domain's nameservers to these values."
+        zone = existing
+    else:
+        zone = await cloudflare.create_zone(domain, c.cloudflare_api_token, c.cloudflare_account_id)
+
+    ns = zone["nameservers"]
+    lines = [
+        f'✓ Cloudflare zone ready for "{domain}"',
+        f'  Zone ID: {zone["zone_id"]}',
+        f'  Nameservers: {", ".join(ns)}',
+    ]
+
+    if c.porkbun_api_key and c.porkbun_secret_key:
+        try:
+            await porkbun.update_nameservers(domain, ns, c.porkbun_api_key, c.porkbun_secret_key)
+            lines.append("✓ Porkbun nameservers updated — DNS propagation takes 5-30 min")
+        except Exception as e:
+            lines.append(f"✗ Porkbun nameserver update failed: {e}")
+    else:
+        lines.append(f'  → Set these nameservers manually in your registrar')
+
+    return "\n".join(lines)
+
+
+async def deploy_static(domain: str, directory: str, c: SpinupConfig) -> str:
+    """Deploy a local static directory to Cloudflare Pages via wrangler, then attach the custom domain."""
+    import asyncio
+    from pathlib import Path
+
+    dir_path = Path(directory).expanduser().resolve()
+    if not dir_path.is_dir():
+        return f"Directory not found: {dir_path}"
+
+    project_name = domain.replace(".", "-")
+
+    # Create project if it doesn't exist
+    try:
+        project = await cloudflare.create_pages_project_direct(project_name, c.cloudflare_api_token, c.cloudflare_account_id)
+        subdomain = project["subdomain"]
+    except Exception as e:
+        if "already exists" in str(e).lower() or "taken" in str(e).lower():
+            subdomain = f"{project_name}.pages.dev"
+        else:
+            return f"Failed to create Pages project: {e}"
+
+    # Deploy via wrangler
+    env = {
+        **__import__("os").environ,
+        "CLOUDFLARE_API_TOKEN": c.cloudflare_api_token,
+        "CLOUDFLARE_ACCOUNT_ID": c.cloudflare_account_id,
+    }
+    proc = await asyncio.create_subprocess_exec(
+        "npx", "--yes", "wrangler", "pages", "deploy", str(dir_path),
+        "--project-name", project_name, "--branch", "main",
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
     )
+    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
+    output = (stdout + stderr).decode()
+
+    if proc.returncode != 0:
+        return f"wrangler deploy failed:\n{output}"
+
+    lines = [
+        f"✓ Deployed to https://{subdomain}",
+        f"  Project: {project_name}",
+    ]
+
+    # Attach custom domain
+    zone = await cloudflare.get_zone(domain, c.cloudflare_api_token, c.cloudflare_account_id)
+    if zone:
+        try:
+            await cloudflare.add_custom_domain(project_name, domain, c.cloudflare_api_token, c.cloudflare_account_id)
+            lines.append(f"✓ Custom domain {domain} attached")
+            lines.append(f"  Live at: https://{domain} (SSL provisioning may take a few minutes)")
+        except Exception as e:
+            if "already" in str(e).lower():
+                lines.append(f"✓ Custom domain {domain} already attached")
+            else:
+                lines.append(f"✗ Custom domain attachment failed: {e}")
+    else:
+        lines.append(f"  No Cloudflare zone found for {domain} — run create_zone first")
+
+    return "\n".join(lines)
 
 
 async def deploy_repo(domain: str, repo_url: str, c: SpinupConfig, production_branch: str = "main") -> str:

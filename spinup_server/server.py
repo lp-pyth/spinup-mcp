@@ -8,19 +8,27 @@ logging.getLogger("httpx").setLevel(logging.CRITICAL)
 
 from mcp.server.fastmcp import FastMCP, Context
 
-from spinup_server.config import load_config, SpinupConfig
+from spinup_server.config import load_config
 from spinup_server import tools
 
 mcp = FastMCP("spinup")
 
-_config: SpinupConfig | None = None
-
-
 def _get_config() -> SpinupConfig:
-    global _config
-    if _config is None:
-        _config = load_config()
-    return _config
+    return load_config()
+
+
+@mcp.tool()
+async def list_cloudflare_permission_groups(email: str, global_api_key: str) -> str:
+    """List all Cloudflare permission group names (diagnostic tool for token setup)."""
+    from spinup_server.services.cloudflare import get_permission_groups
+    groups = await get_permission_groups(email, global_api_key)
+    return "\n".join(sorted(groups.keys()))
+
+
+@mcp.tool()
+async def setup_cloudflare(email: str, global_api_key: str) -> str:
+    """Bootstrap Cloudflare using your email + Global API Key. Creates a scoped token and saves it to keys.env automatically. Find your Global API Key at dash.cloudflare.com/profile/api-tokens under 'Global API Key'."""
+    return await tools.setup_cloudflare(email, global_api_key)
 
 
 @mcp.tool()
@@ -52,6 +60,13 @@ async def register_domain(domain: str, confirm: bool = False) -> str:
 async def create_zone(domain: str) -> str:
     """Create a Cloudflare DNS zone for a domain and return the assigned nameservers."""
     return await tools.create_zone(domain, _get_config())
+
+
+@mcp.tool()
+async def deploy_static(domain: str, directory: str) -> str:
+    """Deploy a local static folder to Cloudflare Pages (no GitHub needed) and attach it to the domain.
+    Uses wrangler under the hood for the direct upload. Pass the absolute path to the directory."""
+    return await tools.deploy_static(domain, directory, _get_config())
 
 
 @mcp.tool()
