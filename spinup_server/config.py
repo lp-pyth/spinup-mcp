@@ -1,74 +1,41 @@
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
-
-CONFIG_DIR = Path.home() / ".spinup"
-CONFIG_PATH = CONFIG_DIR / "config.json"
-
-
-@dataclass
-class PorkbunAuth:
-    api_key: str
-    secret_key: str
-
-
-@dataclass
-class CloudflareAuth:
-    api_token: str
-    account_id: str
-
-
-@dataclass
-class AnalyticsConfig:
-    provider: str = "umami"
-    script_url: str = ""
-    website_id: str = ""
+KEYS_PATH = Path(__file__).parent.parent / "keys.env"
 
 
 @dataclass
 class SpinupConfig:
-    cloudflare: CloudflareAuth
-    porkbun: PorkbunAuth
-    analytics: AnalyticsConfig | None = None
+    cloudflare_api_token: str
+    cloudflare_account_id: str
+    porkbun_api_key: str
+    porkbun_secret_key: str
+    umami_script_url: str = ""
+    umami_website_id: str = ""
 
 
 def load_config() -> SpinupConfig:
-    if not CONFIG_PATH.exists():
-        raise FileNotFoundError(
-            f"No config found at {CONFIG_PATH}. "
-            "Create it with your Cloudflare and Porkbun API keys."
-        )
-    raw = json.loads(CONFIG_PATH.read_text())
-    cf = raw["cloudflare"]
-    pb = raw["porkbun"]
-    analytics = None
-    if "analytics" in raw:
-        a = raw["analytics"]
-        analytics = AnalyticsConfig(
-            provider=a.get("provider", "umami"),
-            script_url=a.get("script_url", ""),
-            website_id=a.get("website_id", ""),
-        )
+    if not KEYS_PATH.exists():
+        raise FileNotFoundError(f"keys.env not found at {KEYS_PATH}")
+
+    keys: dict[str, str] = {}
+    for line in KEYS_PATH.read_text().splitlines():
+        line = line.strip()
+        if line and "=" in line:
+            k, _, v = line.partition("=")
+            keys[k.strip()] = v.strip()
+
+    missing = [k for k in ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "PORKBUN_API_KEY", "PORKBUN_SECRET_KEY") if not keys.get(k)]
+    if missing:
+        raise ValueError(f"Missing values in keys.env: {', '.join(missing)}")
+
     return SpinupConfig(
-        cloudflare=CloudflareAuth(api_token=cf["api_token"], account_id=cf["account_id"]),
-        porkbun=PorkbunAuth(api_key=pb["api_key"], secret_key=pb["secret_key"]),
-        analytics=analytics,
+        cloudflare_api_token=keys["CLOUDFLARE_API_TOKEN"],
+        cloudflare_account_id=keys["CLOUDFLARE_ACCOUNT_ID"],
+        porkbun_api_key=keys["PORKBUN_API_KEY"],
+        porkbun_secret_key=keys["PORKBUN_SECRET_KEY"],
+        umami_script_url=keys.get("UMAMI_SCRIPT_URL", ""),
+        umami_website_id=keys.get("UMAMI_WEBSITE_ID", ""),
     )
-
-
-def save_config(config: SpinupConfig) -> None:
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    data: dict = {
-        "cloudflare": {"api_token": config.cloudflare.api_token, "account_id": config.cloudflare.account_id},
-        "porkbun": {"api_key": config.porkbun.api_key, "secret_key": config.porkbun.secret_key},
-    }
-    if config.analytics:
-        data["analytics"] = {
-            "provider": config.analytics.provider,
-            "script_url": config.analytics.script_url,
-            "website_id": config.analytics.website_id,
-        }
-    CONFIG_PATH.write_text(json.dumps(data, indent=2))

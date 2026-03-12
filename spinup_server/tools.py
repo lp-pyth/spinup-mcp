@@ -1,8 +1,3 @@
-"""
-All MCP tool implementations. Each function is pure logic —
-registration with FastMCP happens in server.py.
-"""
-
 from __future__ import annotations
 
 from spinup_server.config import SpinupConfig
@@ -10,16 +5,16 @@ from spinup_server.confirmation import request_confirmation
 from spinup_server.services import porkbun, cloudflare
 
 
-async def check_domain(domain: str, config: SpinupConfig) -> str:
-    result = await porkbun.check_availability(domain, config.porkbun)
+async def check_domain(domain: str, c: SpinupConfig) -> str:
+    result = await porkbun.check_availability(domain, c.porkbun_api_key, c.porkbun_secret_key)
     if result["available"]:
         price = result["price"] or "unknown"
         return f'Domain "{domain}" is available! Price: {price} USD/year'
     return f'Domain "{domain}" is not available.'
 
 
-async def register_domain(domain: str, config: SpinupConfig, years: int = 1) -> str:
-    avail = await porkbun.check_availability(domain, config.porkbun)
+async def register_domain(domain: str, c: SpinupConfig, years: int = 1) -> str:
+    avail = await porkbun.check_availability(domain, c.porkbun_api_key, c.porkbun_secret_key)
     if not avail["available"]:
         return f'Domain "{domain}" is not available for registration.'
 
@@ -36,13 +31,13 @@ async def register_domain(domain: str, config: SpinupConfig, years: int = 1) -> 
     if not confirmed:
         return "Domain registration cancelled by user."
 
-    zone = await cloudflare.get_zone(domain, config.cloudflare)
+    zone = await cloudflare.get_zone(domain, c.cloudflare_api_token, c.cloudflare_account_id)
     if not zone:
-        created = await cloudflare.create_zone(domain, config.cloudflare)
+        created = await cloudflare.create_zone(domain, c.cloudflare_api_token, c.cloudflare_account_id)
         zone = {"zone_id": created["zone_id"], "status": "pending", "nameservers": created["nameservers"]}
 
-    await porkbun.register_domain(domain, config.porkbun, years)
-    await porkbun.update_nameservers(domain, zone["nameservers"], config.porkbun)
+    await porkbun.register_domain(domain, c.porkbun_api_key, c.porkbun_secret_key, years)
+    await porkbun.update_nameservers(domain, zone["nameservers"], c.porkbun_api_key, c.porkbun_secret_key)
 
     ns = ", ".join(zone["nameservers"])
     return (
@@ -53,8 +48,8 @@ async def register_domain(domain: str, config: SpinupConfig, years: int = 1) -> 
     )
 
 
-async def create_zone(domain: str, config: SpinupConfig) -> str:
-    existing = await cloudflare.get_zone(domain, config.cloudflare)
+async def create_zone(domain: str, c: SpinupConfig) -> str:
+    existing = await cloudflare.get_zone(domain, c.cloudflare_api_token, c.cloudflare_account_id)
     if existing:
         ns = ", ".join(existing["nameservers"])
         return (
@@ -63,7 +58,7 @@ async def create_zone(domain: str, config: SpinupConfig) -> str:
             f'Status: {existing["status"]}\n'
             f"Nameservers: {ns}"
         )
-    zone = await cloudflare.create_zone(domain, config.cloudflare)
+    zone = await cloudflare.create_zone(domain, c.cloudflare_api_token, c.cloudflare_account_id)
     ns = ", ".join(zone["nameservers"])
     return (
         f'Cloudflare zone created for "{domain}"\n'
@@ -73,12 +68,10 @@ async def create_zone(domain: str, config: SpinupConfig) -> str:
     )
 
 
-async def deploy_repo(
-    domain: str, repo_url: str, config: SpinupConfig, production_branch: str = "main"
-) -> str:
+async def deploy_repo(domain: str, repo_url: str, c: SpinupConfig, production_branch: str = "main") -> str:
     project_name = domain.replace(".", "-")
     project = await cloudflare.create_pages_project(
-        project_name, repo_url, config.cloudflare, production_branch
+        project_name, repo_url, c.cloudflare_api_token, c.cloudflare_account_id, production_branch
     )
 
     lines = [
@@ -86,18 +79,18 @@ async def deploy_repo(
         f'Pages subdomain: https://{project["subdomain"]}',
     ]
 
-    zone = await cloudflare.get_zone(domain, config.cloudflare)
+    zone = await cloudflare.get_zone(domain, c.cloudflare_api_token, c.cloudflare_account_id)
     if zone:
         try:
             await cloudflare.add_dns_record(
-                zone["zone_id"], "CNAME", domain, project["subdomain"], config.cloudflare
+                zone["zone_id"], "CNAME", domain, project["subdomain"],
+                c.cloudflare_api_token, c.cloudflare_account_id
             )
             lines.append(f"CNAME record added for {domain}")
         except Exception:
             lines.append(f"CNAME record may already exist for {domain}")
-
         try:
-            await cloudflare.add_custom_domain(project_name, domain, config.cloudflare)
+            await cloudflare.add_custom_domain(project_name, domain, c.cloudflare_api_token, c.cloudflare_account_id)
             lines.append(f"Custom domain {domain} added to Pages project")
         except Exception:
             lines.append(f"Custom domain {domain} may already be linked")
@@ -108,18 +101,12 @@ async def deploy_repo(
     return "\n".join(lines)
 
 
-async def setup_analytics(domain: str, config: SpinupConfig) -> str:
-    if not config.analytics or not config.analytics.script_url:
+async def setup_analytics(domain: str, c: SpinupConfig) -> str:
+    if not c.umami_script_url:
         return (
-            "No analytics configuration found in ~/.spinup/config.json.\n\n"
-            "To enable Umami analytics, add this to your config:\n"
-            '  "analytics": {\n'
-            '    "provider": "umami",\n'
-            '    "script_url": "https://your-umami-instance.com/script.js",\n'
-            '    "website_id": "your-website-id"\n'
-            "  }"
+            "No analytics configured. Add UMAMI_SCRIPT_URL to your keys.env file to enable it."
         )
-    snippet = f'<script defer src="{config.analytics.script_url}" data-website-id="{config.analytics.website_id}"></script>'
+    snippet = f'<script defer src="{c.umami_script_url}" data-website-id="{c.umami_website_id}"></script>'
     return (
         f"Analytics snippet for {domain}:\n\n"
         f"{snippet}\n\n"
@@ -127,12 +114,12 @@ async def setup_analytics(domain: str, config: SpinupConfig) -> str:
     )
 
 
-async def get_status(domain: str, config: SpinupConfig) -> str:
+async def get_status(domain: str, c: SpinupConfig) -> str:
     project_name = domain.replace(".", "-")
     lines = [f"Status for {domain}:", ""]
 
     try:
-        zone = await cloudflare.get_zone(domain, config.cloudflare)
+        zone = await cloudflare.get_zone(domain, c.cloudflare_api_token, c.cloudflare_account_id)
         if zone:
             lines.append(f'Cloudflare Zone: {zone["status"]} (ID: {zone["zone_id"]})')
             lines.append(f'Nameservers: {", ".join(zone["nameservers"])}')
@@ -142,7 +129,7 @@ async def get_status(domain: str, config: SpinupConfig) -> str:
         lines.append("Cloudflare Zone: error checking")
 
     try:
-        dep = await cloudflare.get_deployment_status(project_name, config.cloudflare)
+        dep = await cloudflare.get_deployment_status(project_name, c.cloudflare_api_token, c.cloudflare_account_id)
         lines.append(f'Pages Deployment: {dep["stage"]}')
         if dep["url"]:
             lines.append(f'Preview URL: {dep["url"]}')
@@ -150,7 +137,7 @@ async def get_status(domain: str, config: SpinupConfig) -> str:
         lines.append("Pages Deployment: no project found")
 
     try:
-        ns = await porkbun.get_nameservers(domain, config.porkbun)
+        ns = await porkbun.get_nameservers(domain, c.porkbun_api_key, c.porkbun_secret_key)
         lines.append(f"Porkbun Nameservers: {', '.join(ns) if ns else 'unknown'}")
     except Exception:
         lines.append("Porkbun: domain not found or not managed here")
@@ -158,7 +145,7 @@ async def get_status(domain: str, config: SpinupConfig) -> str:
     return "\n".join(lines)
 
 
-async def teardown(domain: str, config: SpinupConfig) -> str:
+async def teardown(domain: str, c: SpinupConfig) -> str:
     confirmed = await request_confirmation(
         title="Tear Down",
         description=f'This will delete the Cloudflare zone and Pages project for "{domain}". This cannot be undone.',
@@ -172,18 +159,18 @@ async def teardown(domain: str, config: SpinupConfig) -> str:
     errors: list[str] = []
 
     try:
-        await cloudflare.delete_pages_project(project_name, config.cloudflare)
+        await cloudflare.delete_pages_project(project_name, c.cloudflare_api_token, c.cloudflare_account_id)
     except Exception as e:
         errors.append(f"Pages project: {e}")
 
     try:
-        await cloudflare.delete_zone(domain, config.cloudflare)
+        await cloudflare.delete_zone(domain, c.cloudflare_api_token, c.cloudflare_account_id)
     except Exception as e:
         errors.append(f"Zone: {e}")
 
     if errors:
         return (
-            f"Teardown completed with errors:\n"
+            "Teardown completed with errors:\n"
             + "\n".join(errors)
             + "\n\nNote: Domain registration at Porkbun cannot be reversed via API."
         )
