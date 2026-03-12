@@ -5,7 +5,7 @@ from spinup_server.confirmation import request_confirmation
 from spinup_server.services import porkbun, cloudflare
 
 
-STANDARD_TLDS = [".com", ".io", ".ai", ".dev", ".co"]  # Porkbun rate-limits to ~1 check/10s
+STANDARD_TLDS = [".com", ".io", ".dev", ".co", ".xyz", ".app", ".net", ".sh"]  # Porkbun rate-limits checks; .ai ~$70/yr, skip
 
 
 async def check_domain(domain: str, c: SpinupConfig) -> str:
