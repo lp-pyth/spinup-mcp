@@ -21,7 +21,7 @@ def _update_keys_env(key: str, value: str) -> None:
     KEYS_PATH.write_text("\n".join(new_lines) + "\n")
 
 
-STANDARD_TLDS = [".com", ".io", ".dev", ".co", ".xyz", ".app", ".net", ".sh"]  # Porkbun rate-limits checks; .ai ~$70/yr, skip
+STANDARD_TLDS = [".com", ".io", ".dev", ".ai", ".org", ".xyz", ".app", ".net", ".eu"]  # Porkbun rate-limits checks; .ai ~$70/yr, skip
 
 
 async def setup_cloudflare(email: str, global_api_key: str) -> str:
@@ -227,18 +227,33 @@ async def deploy_static(domain: str, directory: str, c: SpinupConfig) -> str:
         f"  Project: {project_name}",
     ]
 
-    # Attach custom domain
+    # Attach custom domain and add CNAME
     zone = await cloudflare.get_zone(domain, c.cloudflare_api_token, c.cloudflare_account_id)
     if zone:
+        # 1. Add domain to Pages project
         try:
             await cloudflare.add_custom_domain(project_name, domain, c.cloudflare_api_token, c.cloudflare_account_id)
-            lines.append(f"✓ Custom domain {domain} attached")
-            lines.append(f"  Live at: https://{domain} (SSL provisioning may take a few minutes)")
+            lines.append(f"✓ Custom domain {domain} attached to Pages project")
         except Exception as e:
             if "already" in str(e).lower():
-                lines.append(f"✓ Custom domain {domain} already attached")
+                lines.append(f"✓ Custom domain {domain} already attached to Pages project")
             else:
                 lines.append(f"✗ Custom domain attachment failed: {e}")
+
+        # 2. Add CNAME record so the domain actually resolves to Pages
+        try:
+            await cloudflare.add_dns_record(
+                zone["zone_id"], "CNAME", domain, f"{project_name}.pages.dev",
+                c.cloudflare_api_token, c.cloudflare_account_id
+            )
+            lines.append(f"✓ CNAME record added: {domain} → {project_name}.pages.dev")
+        except Exception as e:
+            if "already exists" in str(e).lower():
+                lines.append(f"✓ CNAME record already exists")
+            else:
+                lines.append(f"✗ CNAME record failed: {e}")
+
+        lines.append(f"  Live at: https://{domain} (SSL provisioning may take a few minutes)")
     else:
         lines.append(f"  No Cloudflare zone found for {domain} — run create_zone first")
 
