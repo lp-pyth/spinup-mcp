@@ -177,6 +177,15 @@ tbody tr:hover td{background:#f8fafc}
   thead th,tbody td{padding:8px 12px;white-space:nowrap}
   .msg{max-width:140px}
   .fl{width:70px;font-size:12px}
+  /* Project comparison: card rows instead of wide table */
+  .resp-tbl thead{display:none}
+  .tbl-wrap:has(.resp-tbl){background:transparent;border:none;box-shadow:none;overflow:visible}
+  .resp-tbl tbody tr{display:block;background:#fff;border:1px solid #e2e8f0;border-radius:10px;margin-bottom:10px;padding:4px 0;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+  .resp-tbl tbody td{display:flex;justify-content:space-between;align-items:center;padding:8px 16px;border-bottom:1px solid #f1f5f9;text-align:right;white-space:normal}
+  .resp-tbl tbody tr:last-child td{border-bottom:none}
+  .resp-tbl tbody td:last-child{border-bottom:none}
+  .resp-tbl tbody td::before{content:attr(data-label);color:#94a3b8;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;text-align:left;flex-shrink:0;margin-right:12px}
+  .resp-tbl tbody td.num{color:#0f172a;font-weight:600}
 }
 `;
 
@@ -245,7 +254,7 @@ async function serveDashboard(db, params) {
   <div class="sec">
     <div class="sec-title">Project comparison — ${period === 'all' ? 'all time' : 'last '+period}</div>
     ${summary.length > 0 ? `
-    <div class="tbl-wrap"><table>
+    <div class="tbl-wrap"><table class="resp-tbl">
       <thead><tr>
         <th>Project</th><th class="num">Views</th><th class="num">CTA Clicks</th>
         <th class="num">Signups</th><th class="num">Feedback</th>
@@ -255,14 +264,14 @@ async function serveDashboard(db, params) {
         const pUrl = viewQs('project', `&project=${encodeURIComponent(r.project)}`);
         const conv = r.views > 0 ? Math.round(r.signups/r.views*100) : 0;
         return `<tr>
-          <td><a href="${pUrl}" style="color:#15803d;font-weight:500">${esc(r.project)}</a></td>
-          <td class="num">${r.views}</td>
-          <td class="num">${r.cta}</td>
-          <td class="num">${r.signups}</td>
-          <td class="num">${r.feedback}</td>
-          <td class="num">${r.checkouts}</td>
-          <td class="num">${leadMap[r.project]||0}</td>
-          <td class="num muted">${conv}%</td>
+          <td data-label="Project"><a href="${pUrl}" style="color:#15803d;font-weight:500">${esc(r.project)}</a></td>
+          <td class="num" data-label="Views">${r.views}</td>
+          <td class="num" data-label="CTA Clicks">${r.cta}</td>
+          <td class="num" data-label="Signups">${r.signups}</td>
+          <td class="num" data-label="Feedback">${r.feedback}</td>
+          <td class="num" data-label="Pro Checkouts">${r.checkouts}</td>
+          <td class="num" data-label="Leads">${leadMap[r.project]||0}</td>
+          <td class="num muted" data-label="Signup Rate">${conv}%</td>
         </tr>`;
       }).join('')}</tbody>
     </table></div>` : '<p class="empty">No data recorded yet.</p>'}
