@@ -12,10 +12,11 @@ class SpinupConfig:
     cloudflare_global_api_key: str = ""
     cloudflare_api_token: str = ""
     cloudflare_account_id: str = ""
+    cloudflare_d1_database_id: str = ""
+    tracking_worker_url: str = ""
+    analytics_dashboard_key: str = ""
     porkbun_api_key: str = ""
     porkbun_secret_key: str = ""
-    umami_script_url: str = ""
-    umami_website_id: str = ""
 
 
 def load_config() -> SpinupConfig:
@@ -34,8 +35,9 @@ def load_config() -> SpinupConfig:
         cloudflare_global_api_key=values.get("CLOUDFLARE_GLOBAL_API_KEY", ""),
         cloudflare_api_token=values.get("CLOUDFLARE_API_TOKEN", ""),
         cloudflare_account_id=values.get("CLOUDFLARE_ACCOUNT_ID", ""),
+        cloudflare_d1_database_id=values.get("CLOUDFLARE_D1_DATABASE_ID", ""),
+        tracking_worker_url=values.get("TRACKING_WORKER_URL", ""),
+        analytics_dashboard_key=values.get("ANALYTICS_DASHBOARD_KEY", ""),
         porkbun_api_key=values.get("PORKBUN_API_KEY", ""),
         porkbun_secret_key=values.get("PORKBUN_SECRET_KEY", ""),
-        umami_script_url=values.get("UMAMI_SCRIPT_URL", ""),
-        umami_website_id=values.get("UMAMI_WEBSITE_ID", ""),
     )

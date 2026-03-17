@@ -8,7 +8,7 @@ logging.getLogger("httpx").setLevel(logging.CRITICAL)
 
 from mcp.server.fastmcp import FastMCP, Context
 
-from spinup_server.config import load_config
+from spinup_server.config import SpinupConfig, load_config
 from spinup_server import tools
 
 mcp = FastMCP("spinup")
@@ -76,9 +76,21 @@ async def deploy_repo(domain: str, repo_url: str, production_branch: str = "main
 
 
 @mcp.tool()
-async def setup_analytics(domain: str) -> str:
-    """Get the Umami analytics snippet to inject into a deployed site."""
-    return await tools.setup_analytics(domain, _get_config())
+async def setup_analytics_infra(tracking_hostname: str = "") -> str:
+    """One-time setup: create the Cloudflare D1 analytics database and deploy the tracking worker.
+    Safe to re-run — idempotent. Returns the worker URL to add to your landing page config.ts.
+    Pass tracking_hostname (e.g. 'track.privatepdf.org') to serve the worker on your own domain
+    instead of the default *.workers.dev URL — keeps your account name out of the URL.
+    If you get a permissions error, re-run setup_cloudflare first to refresh your token."""
+    return await tools.setup_analytics_infra(_get_config(), tracking_hostname)
+
+
+@mcp.tool()
+async def get_analytics(project: str, period: str = "7d") -> str:
+    """Fetch analytics stats for a landing page project from D1.
+    project: the trackingProjectId from config.ts (e.g. 'privatepdf').
+    period: '1d', '7d', '30d', or '90d'."""
+    return await tools.get_analytics(project, _get_config(), period)
 
 
 @mcp.tool()

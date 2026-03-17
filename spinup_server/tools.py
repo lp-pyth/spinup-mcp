@@ -4,6 +4,370 @@ from spinup_server.config import SpinupConfig, KEYS_PATH
 from spinup_server.services import porkbun, cloudflare
 
 
+# ── Analytics infrastructure constants ───────────────────────
+
+D1_SCHEMA = """
+CREATE TABLE IF NOT EXISTS events (
+  id          INTEGER  PRIMARY KEY AUTOINCREMENT,
+  project     TEXT     NOT NULL,
+  event       TEXT     NOT NULL,
+  data        TEXT     DEFAULT '{}',
+  url         TEXT,
+  referrer    TEXT,
+  ua          TEXT,
+  ts          INTEGER,
+  created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS leads (
+  id          INTEGER  PRIMARY KEY AUTOINCREMENT,
+  project     TEXT     NOT NULL,
+  email       TEXT     NOT NULL,
+  source      TEXT,
+  message     TEXT,
+  ts          INTEGER,
+  created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_events_project_ts  ON events(project, ts);
+CREATE INDEX IF NOT EXISTS idx_events_event        ON events(event);
+CREATE INDEX IF NOT EXISTS idx_leads_project       ON leads(project);
+"""
+
+# Tracking worker — receives POST payloads from frontend tracking.ts,
+# filters bots, writes to D1, and serves an analytics dashboard at GET /dashboard.
+# The database binding name is "DB". DASHBOARD_KEY is injected via wrangler.toml [vars].
+TRACKING_WORKER_JS = r"""
+export default {
+  async fetch(request, env) {
+    const reqUrl = new URL(request.url);
+    const cors = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+    };
+
+    // ── Dashboard ──────────────────────────────────────────────
+    if (request.method === 'GET' && reqUrl.pathname === '/dashboard') {
+      const key = reqUrl.searchParams.get('key') || '';
+      if (!env.DASHBOARD_KEY || key !== env.DASHBOARD_KEY) {
+        return new Response('Unauthorized', { status: 401, headers: { 'Content-Type': 'text/plain' } });
+      }
+      return await serveDashboard(env.DB, reqUrl.searchParams);
+    }
+
+    // ── Tracking ───────────────────────────────────────────────
+    if (request.method === 'OPTIONS') return new Response(null, { headers: cors });
+    if (request.method !== 'POST')   return new Response('Method not allowed', { status: 405, headers: cors });
+
+    const ua = request.headers.get('User-Agent') || '';
+    if (isBot(ua)) return new Response('ok', { headers: cors });
+
+    let body;
+    try { body = await request.json(); } catch { return new Response('Bad JSON', { status: 400, headers: cors }); }
+
+    const { project, event, data, url: pageUrl, referrer, ua: bodyUa, ts } = body;
+    if (!project || !event) return new Response('Bad request', { status: 400, headers: cors });
+
+    const now = ts || Date.now();
+
+    try {
+      await env.DB.prepare(
+        'INSERT INTO events (project, event, data, url, referrer, ua, ts) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).bind(
+        project, event,
+        JSON.stringify(data || {}),
+        (pageUrl  || '').slice(0, 500),
+        (referrer || '').slice(0, 500),
+        (bodyUa || ua).slice(0, 300),
+        now
+      ).run();
+
+      if (event === 'signup' && data?.email) {
+        await env.DB.prepare(
+          'INSERT OR IGNORE INTO leads (project, email, source, ts) VALUES (?, ?, ?, ?)'
+        ).bind(project, data.email, 'signup', now).run();
+      }
+      if (event === 'feedback' && (data?.email || data?.message)) {
+        await env.DB.prepare(
+          'INSERT INTO leads (project, email, source, message, ts) VALUES (?, ?, ?, ?, ?)'
+        ).bind(project, data?.email || '', 'feedback', (data?.message || '').slice(0, 1000), now).run();
+      }
+      if (event === 'premium_click' && data?.step === 'checkout' && body.email) {
+        await env.DB.prepare(
+          'INSERT OR IGNORE INTO leads (project, email, source, ts) VALUES (?, ?, ?, ?)'
+        ).bind(project, body.email, 'premium', now).run();
+      }
+    } catch (e) {
+      return new Response('DB error', { status: 500, headers: cors });
+    }
+
+    return new Response('ok', { headers: cors });
+  }
+};
+
+// ── Dashboard ──────────────────────────────────────────────────────────────────
+
+const CSS = `
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f8fafc;color:#0f172a;min-height:100vh;font-size:14px;line-height:1.5}
+a{color:inherit;text-decoration:none}
+/* Header */
+.hdr{background:#fff;border-bottom:1px solid #e2e8f0;padding:0 32px;display:flex;align-items:stretch;height:54px;gap:0}
+.logo{font-size:15px;font-weight:700;color:#0f172a;display:flex;align-items:center;margin-right:28px;letter-spacing:-.02em}
+.logo b{color:#15803d}
+.nav{display:flex;align-items:stretch;gap:0}
+.nav-a{display:flex;align-items:center;padding:0 15px;font-size:13px;font-weight:500;color:#64748b;border-bottom:2px solid transparent;white-space:nowrap}
+.nav-a:hover{color:#0f172a}
+.nav-a.on{color:#15803d;border-bottom-color:#15803d}
+.period-group{display:flex;align-items:center;gap:3px;margin-left:auto}
+.pbtn{padding:4px 10px;border-radius:5px;font-size:12px;font-weight:500;color:#64748b}
+.pbtn:hover{background:#f1f5f9;color:#0f172a}
+.pbtn.on{background:#f0fdf4;color:#15803d}
+/* Sub-nav for project pills */
+.subnav{background:#fff;border-bottom:1px solid #e2e8f0;padding:0 32px;display:flex;align-items:center;gap:8px;height:44px;overflow-x:auto}
+.pill{padding:4px 13px;border-radius:20px;font-size:13px;font-weight:500;color:#64748b;border:1px solid #e2e8f0;white-space:nowrap}
+.pill:hover{border-color:#bbf7d0;color:#15803d}
+.pill.on{background:#15803d;border-color:#15803d;color:#fff}
+/* Content */
+.main{padding:28px 32px;max-width:1140px}
+.sec{margin-bottom:28px}
+.sec-title{font-size:11px;font-weight:600;color:#94a3b8;text-transform:uppercase;letter-spacing:.07em;margin-bottom:12px}
+/* Cards */
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:14px;margin-bottom:28px}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:18px 20px;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.card .val{font-size:28px;font-weight:700;letter-spacing:-.03em;line-height:1;color:#0f172a}
+.card .lbl{font-size:11px;font-weight:600;color:#94a3b8;margin-top:5px;text-transform:uppercase;letter-spacing:.05em}
+/* Table */
+.tbl-wrap{background:#fff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+table{width:100%;border-collapse:collapse}
+thead th{padding:10px 16px;text-align:left;font-size:11px;font-weight:600;color:#94a3b8;text-transform:uppercase;letter-spacing:.06em;background:#f8fafc;border-bottom:1px solid #e2e8f0}
+tbody td{padding:10px 16px;font-size:13px;color:#0f172a;border-bottom:1px solid #f1f5f9}
+tbody tr:last-child td{border-bottom:none}
+tbody tr:hover td{background:#f8fafc}
+.num{text-align:right;font-variant-numeric:tabular-nums;font-weight:600;color:#15803d}
+.muted{color:#94a3b8;font-size:12px}
+.tag{display:inline-block;padding:1px 7px;border-radius:4px;font-size:11px;font-weight:600;background:#f0fdf4;color:#15803d}
+.tag.s{background:#f0fdf4;color:#15803d}
+.tag.f{background:#fdf4ff;color:#9333ea}
+.tag.p{background:#fff7ed;color:#ea580c}
+/* Funnel */
+.funnel{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:20px 24px;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.fr{display:flex;align-items:center;gap:14px;padding:9px 0;border-bottom:1px solid #f1f5f9}
+.fr:last-child{border-bottom:none}
+.fl{width:88px;font-size:13px;color:#64748b;font-weight:500;text-transform:capitalize}
+.fc{width:46px;font-size:20px;font-weight:700;color:#0f172a;text-align:right}
+.ft{flex:1;background:#f1f5f9;border-radius:3px;height:5px;overflow:hidden}
+.fb{height:5px;border-radius:3px;background:#15803d}
+.fp{width:44px;font-size:12px;color:#94a3b8;text-align:right}
+.empty{color:#cbd5e1;padding:20px 0;font-size:13px}
+.msg{max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#64748b}
+`;
+
+async function serveDashboard(db, params) {
+  const key    = params.get('key') || '';
+  const view   = params.get('view') === 'project' ? 'project' : 'overview';
+  const period = ['7d','30d','90d','all'].includes(params.get('period')) ? params.get('period') : '7d';
+  const days   = { '7d':7, '30d':30, '90d':90, 'all':0 }[period] ?? 7;
+  const cutoff = days > 0 ? Date.now() - days * 86400000 : 0;
+
+  const base     = `?key=${encodeURIComponent(key)}`;
+  const periodQs = (p, extra='') => `${base}&view=${view}${extra}&period=${p}`;
+  const viewQs   = (v, extra='') => `${base}&view=${v}${extra}&period=${period}`;
+
+  // Per-project summary (used in both views)
+  const { results: summary } = await db.prepare(
+    `SELECT project,
+       SUM(CASE WHEN event='page_view' THEN 1 ELSE 0 END) as views,
+       SUM(CASE WHEN event='cta_click' THEN 1 ELSE 0 END) as cta,
+       SUM(CASE WHEN event='signup' THEN 1 ELSE 0 END) as signups,
+       SUM(CASE WHEN event='feedback' THEN 1 ELSE 0 END) as feedback,
+       SUM(CASE WHEN event='premium_click' AND json_extract(data,'$.step')='checkout' THEN 1 ELSE 0 END) as checkouts,
+       COUNT(*) as total
+     FROM events WHERE ts>? GROUP BY project ORDER BY views DESC`
+  ).bind(cutoff).all();
+
+  const { results: leadCounts } = await db.prepare(
+    'SELECT project, COUNT(*) as cnt FROM leads GROUP BY project'
+  ).all();
+  const leadMap = Object.fromEntries(leadCounts.map(r => [r.project, r.cnt]));
+
+  const projects = summary.map(r => r.project);
+
+  // Header HTML (shared)
+  const firstProject = projects[0] || '';
+  const overviewUrl  = viewQs('overview');
+  const projectUrl   = viewQs('project', firstProject ? `&project=${encodeURIComponent(firstProject)}` : '');
+
+  const header = `
+<div class="hdr">
+  <div class="logo">Spinup <b>Analytics</b></div>
+  <nav class="nav">
+    <a href="${overviewUrl}" class="nav-a${view==='overview'?' on':''}">Overview</a>
+    <a href="${projectUrl}"  class="nav-a${view==='project'?' on':''}">Projects</a>
+  </nav>
+  <div class="period-group">
+    ${['7d','30d','90d','all'].map(p => `<a href="${periodQs(p, view==='project'&&params.get('project') ? '&project='+encodeURIComponent(params.get('project')) : '')}" class="pbtn${p===period?' on':''}">${p==='all'?'All time':p}</a>`).join('')}
+  </div>
+</div>`;
+
+  if (view === 'overview') {
+    const totViews     = summary.reduce((s,r)=>s+r.views,0);
+    const totSignups   = summary.reduce((s,r)=>s+r.signups,0);
+    const totCheckouts = summary.reduce((s,r)=>s+r.checkouts,0);
+    const totLeads     = leadCounts.reduce((s,r)=>s+r.cnt,0);
+
+    const content = `
+<div class="main">
+  <div class="cards">
+    <div class="card"><div class="val">${totViews}</div><div class="lbl">Total Views</div></div>
+    <div class="card"><div class="val">${totSignups}</div><div class="lbl">Email Signups</div></div>
+    <div class="card"><div class="val">${totCheckouts}</div><div class="lbl">Pro Checkouts</div></div>
+    <div class="card"><div class="val">${totLeads}</div><div class="lbl">Total Leads</div></div>
+    <div class="card"><div class="val">${projects.length}</div><div class="lbl">Projects</div></div>
+  </div>
+  <div class="sec">
+    <div class="sec-title">Project comparison — ${period === 'all' ? 'all time' : 'last '+period}</div>
+    ${summary.length > 0 ? `
+    <div class="tbl-wrap"><table>
+      <thead><tr>
+        <th>Project</th><th class="num">Views</th><th class="num">CTA Clicks</th>
+        <th class="num">Signups</th><th class="num">Feedback</th>
+        <th class="num">Pro Checkouts</th><th class="num">Leads</th><th class="num">Scroll 50%</th>
+      </tr></thead>
+      <tbody>${summary.map(r => {
+        const pUrl = viewQs('project', `&project=${encodeURIComponent(r.project)}`);
+        const conv = r.views > 0 ? Math.round(r.signups/r.views*100) : 0;
+        return `<tr>
+          <td><a href="${pUrl}" style="color:#15803d;font-weight:500">${esc(r.project)}</a></td>
+          <td class="num">${r.views}</td>
+          <td class="num">${r.cta}</td>
+          <td class="num">${r.signups}</td>
+          <td class="num">${r.feedback}</td>
+          <td class="num">${r.checkouts}</td>
+          <td class="num">${leadMap[r.project]||0}</td>
+          <td class="num muted">${conv}%</td>
+        </tr>`;
+      }).join('')}</tbody>
+    </table></div>` : '<p class="empty">No data recorded yet.</p>'}
+  </div>
+</div>`;
+    return page('Overview', header, '', content);
+  }
+
+  // ── Project detail view ────────────────────────────────────
+  const sel = params.get('project') || firstProject;
+
+  const subnav = projects.length > 0 ? `
+<div class="subnav">
+  ${projects.map(p => `<a href="${viewQs('project','&project='+encodeURIComponent(p))}" class="pill${p===sel?' on':''}">${esc(p)}</a>`).join('')}
+</div>` : '';
+
+  const [
+    { results: evts },
+    { results: ctas },
+    { results: funnel },
+    { results: leads },
+  ] = await Promise.all([
+    db.prepare('SELECT event, COUNT(*) as cnt FROM events WHERE project=? AND ts>? GROUP BY event ORDER BY cnt DESC')
+      .bind(sel, cutoff).all(),
+    db.prepare("SELECT json_extract(data,'$.label') as label, COUNT(*) as cnt FROM events WHERE project=? AND event='cta_click' AND ts>? GROUP BY label ORDER BY cnt DESC LIMIT 20")
+      .bind(sel, cutoff).all(),
+    db.prepare("SELECT json_extract(data,'$.step') as step, COUNT(*) as cnt FROM events WHERE project=? AND event='premium_click' AND ts>? GROUP BY step")
+      .bind(sel, cutoff).all(),
+    db.prepare('SELECT email, source, message, created_at FROM leads WHERE project=? ORDER BY created_at DESC LIMIT 100')
+      .bind(sel).all(),
+  ]);
+
+  const g     = (arr,k,v) => arr.find(r=>r[k]===v)?.cnt ?? 0;
+  const pv    = g(evts,'event','page_view');
+  const cta   = g(evts,'event','cta_click');
+  const sups  = g(evts,'event','signup');
+  const fbk   = g(evts,'event','feedback');
+  const sc50  = g(evts,'event','scroll_50');
+  const fview = g(funnel,'step','view');
+  const fclk  = g(funnel,'step','click');
+  const fchk  = g(funnel,'step','checkout');
+  const fr    = (lbl,cnt,max) => {
+    const pct = max>0 ? Math.round(cnt/max*100) : 0;
+    return `<div class="fr"><div class="fl">${lbl}</div><div class="fc">${cnt}</div><div class="ft"><div class="fb" style="width:${pct}%"></div></div><div class="fp">${max>0?pct+'%':''}</div></div>`;
+  };
+
+  const content = `
+<div class="main">
+  <div class="cards">
+    <div class="card"><div class="val">${pv}</div><div class="lbl">Page Views</div></div>
+    <div class="card"><div class="val">${cta}</div><div class="lbl">CTA Clicks</div></div>
+    <div class="card"><div class="val">${sups}</div><div class="lbl">Email Signups</div></div>
+    <div class="card"><div class="val">${fbk}</div><div class="lbl">Feedback</div></div>
+    <div class="card"><div class="val">${pv>0?Math.round(sc50/pv*100)+'%':'—'}</div><div class="lbl">Scroll 50%</div></div>
+    <div class="card"><div class="val">${fchk}</div><div class="lbl">Pro Checkouts</div></div>
+  </div>
+
+  ${fview+fclk+fchk > 0 ? `
+  <div class="sec">
+    <div class="sec-title">Premium funnel</div>
+    <div class="funnel">${fr('View',fview,fview)}${fr('Click',fclk,fview)}${fr('Checkout',fchk,fview)}</div>
+  </div>` : ''}
+
+  ${ctas.length > 0 ? `
+  <div class="sec">
+    <div class="sec-title">CTA breakdown</div>
+    <div class="tbl-wrap"><table>
+      <thead><tr><th>Button / Link</th><th class="num">Clicks</th></tr></thead>
+      <tbody>${ctas.map(r=>`<tr><td>${esc(r.label||'(unknown)')}</td><td class="num">${r.cnt}</td></tr>`).join('')}</tbody>
+    </table></div>
+  </div>` : ''}
+
+  ${leads.length > 0 ? `
+  <div class="sec">
+    <div class="sec-title">Leads — ${leads.length}</div>
+    <div class="tbl-wrap"><table>
+      <thead><tr><th>Email</th><th>Source</th><th>Message</th><th>Date</th></tr></thead>
+      <tbody>${leads.map(l=>`<tr>
+        <td style="font-weight:500">${esc(l.email||'—')}</td>
+        <td><span class="tag${l.source==='signup'?' s':l.source==='feedback'?' f':l.source==='premium'?' p':''}">${esc(l.source||'—')}</span></td>
+        <td class="msg">${esc(l.message||'—')}</td>
+        <td class="muted">${(l.created_at||'').slice(0,10)}</td>
+      </tr>`).join('')}</tbody>
+    </table></div>
+  </div>` : ''}
+
+  <div class="sec">
+    <div class="sec-title">All events</div>
+    ${evts.length > 0 ? `
+    <div class="tbl-wrap"><table>
+      <thead><tr><th>Event</th><th class="num">Count</th></tr></thead>
+      <tbody>${evts.map(e=>`<tr><td>${esc(e.event)}</td><td class="num">${e.cnt}</td></tr>`).join('')}</tbody>
+    </table></div>` : '<p class="empty">No events recorded for this project and period.</p>'}
+  </div>
+</div>`;
+
+  return page(esc(sel), header, subnav, content);
+}
+
+function page(title, header, subnav, content) {
+  return new Response(`<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${title} — Spinup Analytics</title>
+<style>${CSS}</style>
+</head><body>${header}${subnav}${content}</body></html>`,
+    { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+}
+
+function esc(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function isBot(ua) {
+  const lower = ua.toLowerCase();
+  return ['bot','crawler','spider','googlebot','bingbot','slurp','duckduckbot',
+    'baidu','yandex','sogou','curl/','wget/','python-requests','libwww',
+    'go-http-client','okhttp','axios/','facebookexternalhit','linkedinbot','twitterbot',
+  ].some(p => lower.includes(p));
+}
+"""
+
+
 def _update_keys_env(key: str, value: str) -> None:
     """Update or append a key=value line in keys.env."""
     text = KEYS_PATH.read_text()
@@ -333,6 +697,220 @@ async def get_status(domain: str, c: SpinupConfig) -> str:
         lines.append(f"Porkbun Nameservers: {', '.join(ns) if ns else 'unknown'}")
     except Exception:
         lines.append("Porkbun: domain not found or not managed here")
+
+    return "\n".join(lines)
+
+
+async def setup_analytics_infra(c: SpinupConfig, tracking_hostname: str = "") -> str:
+    """Create D1 database + deploy tracking worker with analytics dashboard. Re-run safely — idempotent.
+    Optionally pass tracking_hostname (e.g. 'track.privatepdf.org') to serve the worker on your own domain
+    instead of the default *.workers.dev URL."""
+    import asyncio
+    import tempfile
+    import os
+    import secrets
+    from pathlib import Path
+
+    if not c.cloudflare_api_token or not c.cloudflare_account_id:
+        return "Cloudflare credentials not configured. Run setup_cloudflare first."
+
+    lines: list[str] = []
+
+    # ── 1. Dashboard key ─────────────────────────────────────
+    dashboard_key = c.analytics_dashboard_key or secrets.token_urlsafe(24)
+    if not c.analytics_dashboard_key:
+        _update_keys_env("ANALYTICS_DASHBOARD_KEY", dashboard_key)
+
+    # ── 2. D1 database ───────────────────────────────────────
+    db_id = c.cloudflare_d1_database_id
+    if not db_id:
+        existing = await cloudflare.list_d1_databases(c.cloudflare_api_token, c.cloudflare_account_id)
+        match = next((d for d in existing if d["name"] == "spinup-analytics"), None)
+        if match:
+            db_id = match["uuid"]
+            lines.append(f"✓ D1 database already exists (ID: {db_id})")
+        else:
+            db = await cloudflare.create_d1_database("spinup-analytics", c.cloudflare_api_token, c.cloudflare_account_id)
+            db_id = db["uuid"]
+            lines.append(f"✓ D1 database created: spinup-analytics (ID: {db_id})")
+        _update_keys_env("CLOUDFLARE_D1_DATABASE_ID", db_id)
+    else:
+        lines.append(f"✓ Using existing D1 database (ID: {db_id})")
+
+    # ── 3 & 4. Write schema + worker, deploy both via wrangler ──
+    # Disable workers.dev route when a custom hostname is used so the
+    # name-bearing *.workers.dev URL stops responding entirely.
+    workers_dev_line = "workers_dev = false" if tracking_hostname else "workers_dev = true"
+    wrangler_toml = f"""name = "spinup-tracking"
+main = "worker.js"
+compatibility_date = "2024-01-01"
+{workers_dev_line}
+
+[vars]
+DASHBOARD_KEY = "{dashboard_key}"
+
+[[d1_databases]]
+binding       = "DB"
+database_name = "spinup-analytics"
+database_id   = "{db_id}"
+"""
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        tmp_path.joinpath("worker.js").write_text(TRACKING_WORKER_JS)
+        tmp_path.joinpath("wrangler.toml").write_text(wrangler_toml)
+        tmp_path.joinpath("schema.sql").write_text(D1_SCHEMA)
+
+        env = {
+            **os.environ,
+            "CLOUDFLARE_API_TOKEN": c.cloudflare_api_token,
+            "CLOUDFLARE_ACCOUNT_ID": c.cloudflare_account_id,
+        }
+
+        # Apply schema via wrangler (D1 REST API has no /exec endpoint)
+        schema_proc = await asyncio.create_subprocess_exec(
+            "npx", "--yes", "wrangler", "d1", "execute", "spinup-analytics",
+            "--file", str(tmp_path / "schema.sql"), "--remote",
+            env=env, cwd=tmp,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        s_out, s_err = await asyncio.wait_for(schema_proc.communicate(), timeout=60)
+        if schema_proc.returncode != 0:
+            lines.append(f"✗ Schema error:\n{(s_out + s_err).decode()}")
+            return "\n".join(lines)
+        lines.append("✓ Schema applied (events + leads tables)")
+
+        # Deploy the tracking worker
+        proc = await asyncio.create_subprocess_exec(
+            "npx", "--yes", "wrangler", "deploy",
+            env=env, cwd=tmp,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
+        output = (stdout + stderr).decode()
+
+    if proc.returncode != 0:
+        lines.append(f"✗ Worker deploy failed:\n{output}")
+        lines.append("\nIf you see a permissions error, re-run setup_cloudflare to refresh your token with Workers permissions.")
+        return "\n".join(lines)
+
+    lines.append("✓ Tracking worker deployed: spinup-tracking")
+
+    # ── 4. Determine worker URL (custom hostname or workers.dev) ──
+    if tracking_hostname:
+        # Attach custom domain to the worker
+        hostname = tracking_hostname.removeprefix("https://").removeprefix("http://").rstrip("/")
+        apex = ".".join(hostname.split(".")[-2:])  # e.g. privatepdf.org
+        try:
+            zone = await cloudflare.get_zone(apex, c.cloudflare_api_token, c.cloudflare_account_id)
+            if not zone:
+                lines.append(f"✗ No Cloudflare zone found for {apex} — run create_zone first, then re-run setup_analytics_infra")
+                worker_url = c.tracking_worker_url or "https://spinup-tracking.<your-subdomain>.workers.dev"
+            else:
+                await cloudflare.add_worker_domain(
+                    hostname, "spinup-tracking", zone["zone_id"],
+                    c.cloudflare_api_token, c.cloudflare_account_id
+                )
+                worker_url = f"https://{hostname}"
+                lines.append(f"✓ Custom domain attached: {worker_url}")
+        except Exception as e:
+            lines.append(f"✗ Custom domain setup failed: {e}")
+            worker_url = c.tracking_worker_url or "https://spinup-tracking.<your-subdomain>.workers.dev"
+    else:
+        try:
+            subdomain = await cloudflare.get_workers_subdomain(c.cloudflare_api_token, c.cloudflare_account_id)
+            worker_url = f"https://spinup-tracking.{subdomain}.workers.dev"
+        except Exception:
+            worker_url = c.tracking_worker_url or "https://spinup-tracking.<your-subdomain>.workers.dev"
+
+    _update_keys_env("TRACKING_WORKER_URL", worker_url)
+
+    lines.append(f"✓ Worker URL: {worker_url}")
+    dashboard_url = f"{worker_url}/dashboard?key={dashboard_key}"
+    lines.append(f"✓ Dashboard: {dashboard_url}")
+    lines.append("")
+    lines.append("Bookmark your analytics dashboard:")
+    lines.append(f"  {dashboard_url}")
+    lines.append("")
+    lines.append("Add tracking to your landing page config.ts:")
+    lines.append(f'  trackingWorkerUrl: "{worker_url}",')
+
+    return "\n".join(lines)
+
+
+async def get_analytics(project: str, c: SpinupConfig, period: str = "7d") -> str:
+    """Fetch visit, CTA, signup, feedback and premium funnel stats from D1."""
+    if not c.cloudflare_d1_database_id:
+        return "D1 database not configured. Run setup_analytics_infra first."
+
+    db_id = c.cloudflare_d1_database_id
+    tok   = c.cloudflare_api_token
+    acct  = c.cloudflare_account_id
+
+    # Period → milliseconds ago
+    periods = {"1d": 86_400_000, "7d": 604_800_000, "30d": 2_592_000_000, "90d": 7_776_000_000}
+    ms = periods.get(period, periods["7d"])
+
+    async def q(sql: str, params: list) -> list[dict]:
+        try:
+            return await cloudflare.query_d1(db_id, sql, params, tok, acct)
+        except Exception:
+            return []
+
+    now_ms = "CAST(strftime('%s','now') * 1000 AS INTEGER)"
+
+    # Page views
+    views_rows = await q(
+        f"SELECT COUNT(*) as n FROM events WHERE project=? AND event='page_view' AND ts > ({now_ms} - ?)",
+        [project, ms]
+    )
+    views = views_rows[0]["n"] if views_rows else "?"
+
+    # Unique sessions (approximate by distinct URL+ts bucket)
+    cta_rows = await q(
+        f"SELECT json_extract(data,'$.label') as label, COUNT(*) as n FROM events "
+        f"WHERE project=? AND event='cta_click' AND ts > ({now_ms} - ?) "
+        f"GROUP BY label ORDER BY n DESC LIMIT 8",
+        [project, ms]
+    )
+
+    # Signups
+    signup_rows = await q(
+        "SELECT COUNT(*) as n FROM leads WHERE project=? AND source='signup'", [project]
+    )
+    signups = signup_rows[0]["n"] if signup_rows else "?"
+
+    # Feedback
+    feedback_rows = await q(
+        "SELECT COUNT(*) as n FROM leads WHERE project=? AND source='feedback'", [project]
+    )
+    feedbacks = feedback_rows[0]["n"] if feedback_rows else "?"
+
+    # Premium funnel
+    funnel_rows = await q(
+        f"SELECT json_extract(data,'$.step') as step, COUNT(*) as n FROM events "
+        f"WHERE project=? AND event='premium_click' AND ts > ({now_ms} - ?) "
+        f"GROUP BY step",
+        [project, ms]
+    )
+    funnel = {r["step"]: r["n"] for r in funnel_rows}
+
+    lines = [f"Analytics for '{project}' — last {period}", ""]
+    lines.append(f"  Page views:      {views}")
+    lines.append(f"  Email signups:   {signups} (all time)")
+    lines.append(f"  Feedback sent:   {feedbacks} (all time)")
+    lines.append("")
+    lines.append("  Premium funnel:")
+    lines.append(f"    Section views: {funnel.get('view', 0)}")
+    lines.append(f"    CTA clicks:    {funnel.get('click', 0)}")
+    lines.append(f"    Checkout attempts: {funnel.get('checkout', 0)}  ← real payment intent")
+    if cta_rows:
+        lines.append("")
+        lines.append("  Top CTA buttons clicked:")
+        for r in cta_rows:
+            lines.append(f"    {r['label'] or 'unknown':30s} {r['n']}")
 
     return "\n".join(lines)
 
