@@ -160,6 +160,24 @@ tbody tr:hover td{background:#f8fafc}
 .fp{width:44px;font-size:12px;color:#94a3b8;text-align:right}
 .empty{color:#cbd5e1;padding:20px 0;font-size:13px}
 .msg{max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#64748b}
+/* Responsive */
+@media(max-width:640px){
+  .hdr{padding:0 14px;flex-wrap:wrap;height:auto;min-height:54px;gap:0}
+  .logo{margin-right:auto;padding:12px 0}
+  .nav{order:3;width:100%;border-top:1px solid #e2e8f0;overflow-x:auto}
+  .nav-a{padding:0 12px;height:38px}
+  .period-group{order:2;margin-left:0;padding:8px 0}
+  .pbtn{padding:4px 8px}
+  .subnav{padding:0 14px}
+  .main{padding:16px 14px}
+  .cards{grid-template-columns:repeat(2,1fr);gap:10px}
+  .card{padding:14px 16px}
+  .card .val{font-size:22px}
+  .tbl-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  thead th,tbody td{padding:8px 12px;white-space:nowrap}
+  .msg{max-width:140px}
+  .fl{width:70px;font-size:12px}
+}
 `;
 
 async function serveDashboard(db, params) {
