@@ -76,13 +76,18 @@ async def deploy_repo(domain: str, repo_url: str, production_branch: str = "main
 
 
 @mcp.tool()
-async def setup_analytics_infra(tracking_hostname: str = "") -> str:
-    """One-time setup: create the Cloudflare D1 analytics database and deploy the tracking worker.
-    Safe to re-run — idempotent. Returns the worker URL to add to your landing page config.ts.
-    Pass tracking_hostname (e.g. 'track.privatepdf.org') to serve the worker on your own domain
-    instead of the default *.workers.dev URL — keeps your account name out of the URL.
-    If you get a permissions error, re-run setup_cloudflare first to refresh your token."""
-    return await tools.setup_analytics_infra(_get_config(), tracking_hostname)
+async def setup_analytics_infra() -> str:
+    """Step 1: Create the Cloudflare D1 analytics database and apply the schema. Fast (~5s).
+    After this completes, run deploy_tracking_worker to deploy the worker itself."""
+    return await tools.setup_analytics_infra(_get_config())
+
+
+@mcp.tool()
+async def deploy_tracking_worker(tracking_hostname: str = "") -> str:
+    """Step 2: Deploy the tracking worker to Cloudflare Workers (~25s).
+    Pass tracking_hostname (e.g. 'track.getspinup.xyz') to serve on your own domain.
+    Run setup_analytics_infra first if this is a fresh setup."""
+    return await tools.deploy_tracking_worker(_get_config(), tracking_hostname)
 
 
 @mcp.tool()

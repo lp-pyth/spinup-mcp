@@ -118,10 +118,13 @@ a{color:inherit;text-decoration:none}
 .nav-a{display:flex;align-items:center;padding:0 15px;font-size:13px;font-weight:500;color:#64748b;border-bottom:2px solid transparent;white-space:nowrap}
 .nav-a:hover{color:#0f172a}
 .nav-a.on{color:#15803d;border-bottom-color:#15803d}
-.period-group{display:flex;align-items:center;gap:3px;margin-left:auto}
-.pbtn{padding:4px 10px;border-radius:5px;font-size:12px;font-weight:500;color:#64748b}
+.period-group{display:flex;align-items:center;gap:3px;margin-left:auto;flex-wrap:wrap}
+.pbtn{padding:4px 10px;border-radius:5px;font-size:12px;font-weight:500;color:#64748b;white-space:nowrap}
 .pbtn:hover{background:#f1f5f9;color:#0f172a}
 .pbtn.on{background:#f0fdf4;color:#15803d}
+.psep{color:#d1d5db;font-size:13px;margin:0 2px;user-select:none}
+.dp{font-size:12px;padding:3px 7px;border:1px solid #e2e8f0;border-radius:5px;color:#0f172a;font-family:inherit;cursor:pointer;background:#fff}
+.dp:focus{outline:none;border-color:#15803d}
 /* Sub-nav for project pills */
 .subnav{background:#fff;border-bottom:1px solid #e2e8f0;padding:0 32px;display:flex;align-items:center;gap:8px;height:44px;overflow-x:auto}
 .pill{padding:4px 13px;border-radius:20px;font-size:13px;font-weight:500;color:#64748b;border:1px solid #e2e8f0;white-space:nowrap}
@@ -190,17 +193,42 @@ tbody tr:hover td{background:#f8fafc}
 `;
 
 async function serveDashboard(db, params) {
-  const key    = params.get('key') || '';
-  const view   = params.get('view') === 'project' ? 'project' : 'overview';
-  const period = ['7d','30d','90d','all'].includes(params.get('period')) ? params.get('period') : '7d';
-  const days   = { '7d':7, '30d':30, '90d':90, 'all':0 }[period] ?? 7;
-  const cutoff = days > 0 ? Date.now() - days * 86400000 : 0;
+  const key  = params.get('key') || '';
+  const view = params.get('view') === 'project' ? 'project' : 'overview';
 
-  const base     = `?key=${encodeURIComponent(key)}`;
-  const periodQs = (p, extra='') => `${base}&view=${view}${extra}&period=${p}`;
-  const viewQs   = (v, extra='') => `${base}&view=${v}${extra}&period=${period}`;
+  // ── Time range ────────────────────────────────────────────────
+  const nowMs    = Date.now();
+  const todayStr = new Date(nowMs).toISOString().slice(0, 10);
+  const fromParam = params.get('from');
+  const toParam   = params.get('to');
+  let fromMs, toMs, period, fromStr, toStr;
 
-  // Per-project summary (used in both views)
+  if (fromParam && toParam) {
+    fromMs  = new Date(fromParam + 'T00:00:00Z').getTime();
+    toMs    = new Date(toParam   + 'T23:59:59Z').getTime();
+    period  = 'custom';
+    fromStr = fromParam;
+    toStr   = toParam;
+  } else {
+    period  = ['1d','7d','30d','90d','all'].includes(params.get('period')) ? params.get('period') : '7d';
+    const days = { '1d':1, '7d':7, '30d':30, '90d':90, 'all':0 }[period] ?? 7;
+    fromMs  = days > 0 ? nowMs - days * 86400000 : 0;
+    toMs    = nowMs;
+    fromStr = new Date(fromMs).toISOString().slice(0, 10);
+    toStr   = todayStr;
+  }
+
+  const rangeLabel = period === 'custom' ? `${fromStr} → ${toStr}`
+    : period === 'all' ? 'all time' : `last ${period}`;
+
+  // ── URL builders ──────────────────────────────────────────────
+  const base      = `?key=${encodeURIComponent(key)}`;
+  const rangeQs   = period === 'custom' ? `&from=${fromStr}&to=${toStr}` : `&period=${period}`;
+  const periodQs  = (p, extra='') => `${base}&view=${view}${extra}&period=${p}`;
+  const viewQs    = (v, extra='') => `${base}&view=${v}${extra}${rangeQs}`;
+  const projExtra = view==='project' && params.get('project') ? '&project='+encodeURIComponent(params.get('project')) : '';
+
+  // ── Queries ────────────────────────────────────────────────────
   const { results: summary } = await db.prepare(
     `SELECT project,
        SUM(CASE WHEN event='page_view' THEN 1 ELSE 0 END) as views,
@@ -209,20 +237,23 @@ async function serveDashboard(db, params) {
        SUM(CASE WHEN event='feedback' THEN 1 ELSE 0 END) as feedback,
        SUM(CASE WHEN event='premium_click' AND json_extract(data,'$.step')='checkout' THEN 1 ELSE 0 END) as checkouts,
        COUNT(*) as total
-     FROM events WHERE ts>? GROUP BY project ORDER BY views DESC`
-  ).bind(cutoff).all();
+     FROM events WHERE ts>=? AND ts<=? GROUP BY project ORDER BY views DESC`
+  ).bind(fromMs, toMs).all();
 
   const { results: leadCounts } = await db.prepare(
     'SELECT project, COUNT(*) as cnt FROM leads GROUP BY project'
   ).all();
   const leadMap = Object.fromEntries(leadCounts.map(r => [r.project, r.cnt]));
 
-  const projects = summary.map(r => r.project);
-
-  // Header HTML (shared)
+  const projects     = summary.map(r => r.project);
   const firstProject = projects[0] || '';
   const overviewUrl  = viewQs('overview');
   const projectUrl   = viewQs('project', firstProject ? `&project=${encodeURIComponent(firstProject)}` : '');
+
+  // ── Header ─────────────────────────────────────────────────────
+  const quickBtns = ['1d','7d','30d','90d','all'].map(p =>
+    `<a href="${periodQs(p, projExtra)}" class="pbtn${p===period?' on':''}">${p==='all'?'All time':p}</a>`
+  ).join('');
 
   const header = `
 <div class="hdr">
@@ -232,10 +263,15 @@ async function serveDashboard(db, params) {
     <a href="${projectUrl}"  class="nav-a${view==='project'?' on':''}">Projects</a>
   </nav>
   <div class="period-group">
-    ${['7d','30d','90d','all'].map(p => `<a href="${periodQs(p, view==='project'&&params.get('project') ? '&project='+encodeURIComponent(params.get('project')) : '')}" class="pbtn${p===period?' on':''}">${p==='all'?'All time':p}</a>`).join('')}
+    ${quickBtns}
+    <span class="psep">|</span>
+    <input type="date" id="dp-from" class="dp" value="${fromStr}" max="${todayStr}">
+    <span class="psep">→</span>
+    <input type="date" id="dp-to"   class="dp" value="${toStr}"   max="${todayStr}">
   </div>
 </div>`;
 
+  // ── Overview ───────────────────────────────────────────────────
   if (view === 'overview') {
     const totViews     = summary.reduce((s,r)=>s+r.views,0);
     const totSignups   = summary.reduce((s,r)=>s+r.signups,0);
@@ -252,13 +288,13 @@ async function serveDashboard(db, params) {
     <div class="card"><div class="val">${projects.length}</div><div class="lbl">Projects</div></div>
   </div>
   <div class="sec">
-    <div class="sec-title">Project comparison — ${period === 'all' ? 'all time' : 'last '+period}</div>
+    <div class="sec-title">Project comparison — ${rangeLabel}</div>
     ${summary.length > 0 ? `
     <div class="tbl-wrap"><table class="resp-tbl">
       <thead><tr>
         <th>Project</th><th class="num">Views</th><th class="num">CTA Clicks</th>
         <th class="num">Signups</th><th class="num">Feedback</th>
-        <th class="num">Pro Checkouts</th><th class="num">Leads</th><th class="num">Scroll 50%</th>
+        <th class="num">Pro Checkouts</th><th class="num">Leads</th><th class="num">Signup Rate</th>
       </tr></thead>
       <tbody>${summary.map(r => {
         const pUrl = viewQs('project', `&project=${encodeURIComponent(r.project)}`);
@@ -277,10 +313,10 @@ async function serveDashboard(db, params) {
     </table></div>` : '<p class="empty">No data recorded yet.</p>'}
   </div>
 </div>`;
-    return page('Overview', header, '', content);
+    return page('Overview', header, '', content, key, view, rangeQs);
   }
 
-  // ── Project detail view ────────────────────────────────────
+  // ── Project detail ─────────────────────────────────────────────
   const sel = params.get('project') || firstProject;
 
   const subnav = projects.length > 0 ? `
@@ -294,12 +330,12 @@ async function serveDashboard(db, params) {
     { results: funnel },
     { results: leads },
   ] = await Promise.all([
-    db.prepare('SELECT event, COUNT(*) as cnt FROM events WHERE project=? AND ts>? GROUP BY event ORDER BY cnt DESC')
-      .bind(sel, cutoff).all(),
-    db.prepare("SELECT json_extract(data,'$.label') as label, COUNT(*) as cnt FROM events WHERE project=? AND event='cta_click' AND ts>? GROUP BY label ORDER BY cnt DESC LIMIT 20")
-      .bind(sel, cutoff).all(),
-    db.prepare("SELECT json_extract(data,'$.step') as step, COUNT(*) as cnt FROM events WHERE project=? AND event='premium_click' AND ts>? GROUP BY step")
-      .bind(sel, cutoff).all(),
+    db.prepare('SELECT event, COUNT(*) as cnt FROM events WHERE project=? AND ts>=? AND ts<=? GROUP BY event ORDER BY cnt DESC')
+      .bind(sel, fromMs, toMs).all(),
+    db.prepare("SELECT json_extract(data,'$.label') as label, COUNT(*) as cnt FROM events WHERE project=? AND event='cta_click' AND ts>=? AND ts<=? GROUP BY label ORDER BY cnt DESC LIMIT 20")
+      .bind(sel, fromMs, toMs).all(),
+    db.prepare("SELECT json_extract(data,'$.step') as step, COUNT(*) as cnt FROM events WHERE project=? AND event='premium_click' AND ts>=? AND ts<=? GROUP BY step")
+      .bind(sel, fromMs, toMs).all(),
     db.prepare('SELECT email, source, message, created_at FROM leads WHERE project=? ORDER BY created_at DESC LIMIT 100')
       .bind(sel).all(),
   ]);
@@ -368,16 +404,26 @@ async function serveDashboard(db, params) {
   </div>
 </div>`;
 
-  return page(esc(sel), header, subnav, content);
+  return page(esc(sel), header, subnav, content, key, view, rangeQs);
 }
 
-function page(title, header, subnav, content) {
+function page(title, header, subnav, content, key, view, rangeQs) {
+  const js = `
+function applyRange(){
+  var f=document.getElementById('dp-from').value;
+  var t=document.getElementById('dp-to').value;
+  if(!f||!t||t<f)return;
+  var proj=new URLSearchParams(location.search).get('project')||'';
+  location.href='/dashboard?key='+encodeURIComponent('${key}')+'&view=${view}'+(proj?'&project='+encodeURIComponent(proj):'')+'&from='+f+'&to='+t;
+}
+document.getElementById('dp-from').addEventListener('change',applyRange);
+document.getElementById('dp-to').addEventListener('change',applyRange);`;
   return new Response(`<!DOCTYPE html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title} — Spinup Analytics</title>
 <style>${CSS}</style>
-</head><body>${header}${subnav}${content}</body></html>`,
+</head><body>${header}${subnav}${content}<script>${js}</script></body></html>`,
     { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
@@ -601,7 +647,7 @@ async def deploy_static(domain: str, directory: str, c: SpinupConfig) -> str:
         "CLOUDFLARE_ACCOUNT_ID": c.cloudflare_account_id,
     }
     proc = await asyncio.create_subprocess_exec(
-        "npx", "--yes", "wrangler", "pages", "deploy", str(dir_path),
+            "wrangler", "pages", "deploy", str(dir_path),
         "--project-name", project_name, "--branch", "main",
         env=env,
         stdout=asyncio.subprocess.PIPE,
@@ -728,15 +774,10 @@ async def get_status(domain: str, c: SpinupConfig) -> str:
     return "\n".join(lines)
 
 
-async def setup_analytics_infra(c: SpinupConfig, tracking_hostname: str = "") -> str:
-    """Create D1 database + deploy tracking worker with analytics dashboard. Re-run safely — idempotent.
-    Optionally pass tracking_hostname (e.g. 'track.privatepdf.org') to serve the worker on your own domain
-    instead of the default *.workers.dev URL."""
-    import asyncio
-    import tempfile
-    import os
+async def setup_analytics_infra(c: SpinupConfig) -> str:
+    """Step 1 of analytics setup: create the Cloudflare D1 database and apply the schema.
+    Fast (~5s). After this completes, run deploy_tracking_worker to deploy the worker."""
     import secrets
-    from pathlib import Path
 
     if not c.cloudflare_api_token or not c.cloudflare_account_id:
         return "Cloudflare credentials not configured. Run setup_cloudflare first."
@@ -764,9 +805,65 @@ async def setup_analytics_infra(c: SpinupConfig, tracking_hostname: str = "") ->
     else:
         lines.append(f"✓ Using existing D1 database (ID: {db_id})")
 
-    # ── 3 & 4. Write schema + worker, deploy both via wrangler ──
-    # Disable workers.dev route when a custom hostname is used so the
-    # name-bearing *.workers.dev URL stops responding entirely.
+    # ── 3. Apply schema via wrangler ──────────────────────────
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        tmp_path.joinpath("schema.sql").write_text(D1_SCHEMA)
+        # wrangler needs a minimal toml even for d1 execute
+        tmp_path.joinpath("wrangler.toml").write_text(
+            f'name = "spinup-tracking"\nmain = "worker.js"\ncompatibility_date = "2024-01-01"\n'
+            f'\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "spinup-analytics"\ndatabase_id = "{db_id}"\n'
+        )
+        tmp_path.joinpath("worker.js").write_text("export default { fetch: () => new Response('ok') };")
+
+        env = {
+            **os.environ,
+            "CLOUDFLARE_API_TOKEN": c.cloudflare_api_token,
+            "CLOUDFLARE_ACCOUNT_ID": c.cloudflare_account_id,
+        }
+
+        # Apply schema via wrangler (D1 REST API has no /exec endpoint)
+        schema_proc = await asyncio.create_subprocess_exec(
+            "wrangler", "d1", "execute", "spinup-analytics",
+            "--file", str(tmp_path / "schema.sql"), "--remote",
+            env=env, cwd=tmp,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        s_out, s_err = await asyncio.wait_for(schema_proc.communicate(), timeout=60)
+        if schema_proc.returncode != 0:
+            lines.append(f"✗ Schema error:\n{(s_out + s_err).decode()}")
+            return "\n".join(lines)
+        lines.append("✓ Schema applied (events + leads tables)")
+
+    lines.append("")
+    lines.append("D1 setup complete. Now run deploy_tracking_worker to deploy the worker.")
+    if dashboard_key:
+        lines.append(f"Dashboard key: {dashboard_key}")
+    return "\n".join(lines)
+
+
+async def deploy_tracking_worker(c: SpinupConfig, tracking_hostname: str = "") -> str:
+    """Step 2 of analytics setup: deploy the tracking worker to Cloudflare Workers.
+    Takes ~25s. Optionally pass tracking_hostname (e.g. 'track.getspinup.xyz') to serve
+    the worker on your own domain instead of the default *.workers.dev URL."""
+    import asyncio
+    import tempfile
+    import os
+    from pathlib import Path
+
+    if not c.cloudflare_api_token or not c.cloudflare_account_id:
+        return "Cloudflare credentials not configured. Run setup_cloudflare first."
+    if not c.cloudflare_d1_database_id:
+        return "D1 database not configured. Run setup_analytics_infra first."
+
+    dashboard_key = c.analytics_dashboard_key
+    if not dashboard_key:
+        return "Dashboard key not set. Run setup_analytics_infra first."
+
+    db_id = c.cloudflare_d1_database_id
+    lines: list[str] = []
+
     workers_dev_line = "workers_dev = false" if tracking_hostname else "workers_dev = true"
     wrangler_toml = f"""name = "spinup-tracking"
 main = "worker.js"
@@ -786,7 +883,6 @@ database_id   = "{db_id}"
         tmp_path = Path(tmp)
         tmp_path.joinpath("worker.js").write_text(TRACKING_WORKER_JS)
         tmp_path.joinpath("wrangler.toml").write_text(wrangler_toml)
-        tmp_path.joinpath("schema.sql").write_text(D1_SCHEMA)
 
         env = {
             **os.environ,
@@ -794,23 +890,8 @@ database_id   = "{db_id}"
             "CLOUDFLARE_ACCOUNT_ID": c.cloudflare_account_id,
         }
 
-        # Apply schema via wrangler (D1 REST API has no /exec endpoint)
-        schema_proc = await asyncio.create_subprocess_exec(
-            "npx", "--yes", "wrangler", "d1", "execute", "spinup-analytics",
-            "--file", str(tmp_path / "schema.sql"), "--remote",
-            env=env, cwd=tmp,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        s_out, s_err = await asyncio.wait_for(schema_proc.communicate(), timeout=60)
-        if schema_proc.returncode != 0:
-            lines.append(f"✗ Schema error:\n{(s_out + s_err).decode()}")
-            return "\n".join(lines)
-        lines.append("✓ Schema applied (events + leads tables)")
-
-        # Deploy the tracking worker
         proc = await asyncio.create_subprocess_exec(
-            "npx", "--yes", "wrangler", "deploy",
+            "wrangler", "deploy",
             env=env, cwd=tmp,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -820,21 +901,19 @@ database_id   = "{db_id}"
 
     if proc.returncode != 0:
         lines.append(f"✗ Worker deploy failed:\n{output}")
-        lines.append("\nIf you see a permissions error, re-run setup_cloudflare to refresh your token with Workers permissions.")
+        lines.append("\nIf you see a permissions error, re-run setup_cloudflare to refresh your token.")
         return "\n".join(lines)
 
     lines.append("✓ Tracking worker deployed: spinup-tracking")
 
-    # ── 4. Determine worker URL (custom hostname or workers.dev) ──
     if tracking_hostname:
-        # Attach custom domain to the worker
         hostname = tracking_hostname.removeprefix("https://").removeprefix("http://").rstrip("/")
-        apex = ".".join(hostname.split(".")[-2:])  # e.g. privatepdf.org
+        apex = ".".join(hostname.split(".")[-2:])
         try:
             zone = await cloudflare.get_zone(apex, c.cloudflare_api_token, c.cloudflare_account_id)
             if not zone:
-                lines.append(f"✗ No Cloudflare zone found for {apex} — run create_zone first, then re-run setup_analytics_infra")
-                worker_url = c.tracking_worker_url or "https://spinup-tracking.<your-subdomain>.workers.dev"
+                lines.append(f"✗ No Cloudflare zone found for {apex} — run create_zone first")
+                worker_url = c.tracking_worker_url or f"https://spinup-tracking.<subdomain>.workers.dev"
             else:
                 await cloudflare.add_worker_domain(
                     hostname, "spinup-tracking", zone["zone_id"],
@@ -844,18 +923,20 @@ database_id   = "{db_id}"
                 lines.append(f"✓ Custom domain attached: {worker_url}")
         except Exception as e:
             lines.append(f"✗ Custom domain setup failed: {e}")
-            worker_url = c.tracking_worker_url or "https://spinup-tracking.<your-subdomain>.workers.dev"
+            worker_url = c.tracking_worker_url or f"https://spinup-tracking.<subdomain>.workers.dev"
     else:
         try:
             subdomain = await cloudflare.get_workers_subdomain(c.cloudflare_api_token, c.cloudflare_account_id)
             worker_url = f"https://spinup-tracking.{subdomain}.workers.dev"
         except Exception:
-            worker_url = c.tracking_worker_url or "https://spinup-tracking.<your-subdomain>.workers.dev"
+            worker_url = c.tracking_worker_url or f"https://spinup-tracking.<subdomain>.workers.dev"
 
     _update_keys_env("TRACKING_WORKER_URL", worker_url)
 
-    lines.append(f"✓ Worker URL: {worker_url}")
     dashboard_url = f"{worker_url}/dashboard?key={dashboard_key}"
+    _update_keys_env("ANALYTICS_DASHBOARD_URL", dashboard_url)
+
+    lines.append(f"✓ Worker URL: {worker_url}")
     lines.append(f"✓ Dashboard: {dashboard_url}")
     lines.append("")
     lines.append("Bookmark your analytics dashboard:")
