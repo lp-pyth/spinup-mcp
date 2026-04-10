@@ -620,8 +620,11 @@ async def create_zone(domain: str, c: SpinupConfig) -> str:
 
 
 async def deploy_static(domain: str, directory: str, c: SpinupConfig) -> str:
-    """Deploy a local static directory to Cloudflare Pages via wrangler, then attach the custom domain."""
+    """Deploy a local static directory to Cloudflare Pages via wrangler, then attach the custom domain.
+    The wrangler upload runs in a background process so this tool returns quickly (no timeout).
+    Upload progress is written to /tmp/wrangler_deploy_<project>.log — tail that file to monitor."""
     import asyncio
+    import os
     from pathlib import Path
 
     dir_path = Path(directory).expanduser().resolve()
@@ -629,8 +632,9 @@ async def deploy_static(domain: str, directory: str, c: SpinupConfig) -> str:
         return f"Directory not found: {dir_path}"
 
     project_name = domain.replace(".", "-")
+    log_path = f"/tmp/wrangler_deploy_{project_name}.log"
 
-    # Create project if it doesn't exist
+    # Create project if it doesn't exist (fast)
     try:
         project = await cloudflare.create_pages_project_direct(project_name, c.cloudflare_api_token, c.cloudflare_account_id)
         subdomain = project["subdomain"]
@@ -640,59 +644,62 @@ async def deploy_static(domain: str, directory: str, c: SpinupConfig) -> str:
         else:
             return f"Failed to create Pages project: {e}"
 
-    # Deploy via wrangler
+    # Launch wrangler in the background — don't await completion so we return before Cursor times out.
+    # The subprocess keeps running independently; logs go to log_path.
     env = {
-        **__import__("os").environ,
+        **os.environ,
         "CLOUDFLARE_API_TOKEN": c.cloudflare_api_token,
         "CLOUDFLARE_ACCOUNT_ID": c.cloudflare_account_id,
     }
+    log_file = open(log_path, "w")
     proc = await asyncio.create_subprocess_exec(
-            "wrangler", "pages", "deploy", str(dir_path),
-        "--project-name", project_name, "--branch", "main",
+        "wrangler", "pages", "deploy", str(dir_path),
+        "--project-name", project_name,
+        "--branch", "main",
+        "--commit-dirty=true",
         env=env,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        stdout=log_file,
+        stderr=asyncio.subprocess.STDOUT,
     )
-    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
-    output = (stdout + stderr).decode()
+    log_file.close()  # Python releases its handle; the child process keeps the fd open
 
-    if proc.returncode != 0:
-        return f"wrangler deploy failed:\n{output}"
+    # Wait up to 3 s to catch immediate startup errors (bad token, missing dir, etc.)
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=3)
+        output = Path(log_path).read_text()
+        if proc.returncode != 0:
+            return f"wrangler deploy failed:\n{output}"
+        # Completed very fast (small site)
+        lines = [f"✓ Deployed to https://{subdomain}  (project: {project_name})"]
+    except asyncio.TimeoutError:
+        # Still uploading — normal for larger bundles
+        lines = [
+            f"⏳ Wrangler upload running in background (PID {proc.pid})",
+            f"   Monitor progress:  tail -f {log_path}",
+            f"   Pages URL:         https://{subdomain}",
+        ]
 
-    lines = [
-        f"✓ Deployed to https://{subdomain}",
-        f"  Project: {project_name}",
-    ]
-
-    # Attach custom domain and add CNAME
+    # Attach custom domain + CNAME (fast, idempotent — fine to run before upload finishes)
     zone = await cloudflare.get_zone(domain, c.cloudflare_api_token, c.cloudflare_account_id)
     if zone:
-        # 1. Add domain to Pages project
         try:
             await cloudflare.add_custom_domain(project_name, domain, c.cloudflare_api_token, c.cloudflare_account_id)
             lines.append(f"✓ Custom domain {domain} attached to Pages project")
         except Exception as e:
-            if "already" in str(e).lower():
-                lines.append(f"✓ Custom domain {domain} already attached to Pages project")
-            else:
-                lines.append(f"✗ Custom domain attachment failed: {e}")
+            lines.append(f"✓ Custom domain {domain} already attached" if "already" in str(e).lower() else f"✗ Custom domain: {e}")
 
-        # 2. Add CNAME record so the domain actually resolves to Pages
         try:
             await cloudflare.add_dns_record(
                 zone["zone_id"], "CNAME", domain, f"{project_name}.pages.dev",
-                c.cloudflare_api_token, c.cloudflare_account_id
+                c.cloudflare_api_token, c.cloudflare_account_id,
             )
-            lines.append(f"✓ CNAME record added: {domain} → {project_name}.pages.dev")
+            lines.append(f"✓ CNAME {domain} → {project_name}.pages.dev")
         except Exception as e:
-            if "already exists" in str(e).lower():
-                lines.append(f"✓ CNAME record already exists")
-            else:
-                lines.append(f"✗ CNAME record failed: {e}")
+            lines.append(f"✓ CNAME already exists" if "already exists" in str(e).lower() else f"✗ CNAME: {e}")
 
-        lines.append(f"  Live at: https://{domain} (SSL provisioning may take a few minutes)")
+        lines.append(f"  Live at: https://{domain}  (once upload finishes + SSL provisions)")
     else:
-        lines.append(f"  No Cloudflare zone found for {domain} — run create_zone first")
+        lines.append(f"  No Cloudflare zone for {domain} — run create_zone first")
 
     return "\n".join(lines)
 
