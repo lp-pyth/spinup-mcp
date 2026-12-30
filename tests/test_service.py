@@ -160,3 +160,11 @@ async def test_bad_domains(domain: str, spinup: Spinup) -> None:
 async def test_bad_repos(repo: str, spinup: Spinup) -> None:
     with pytest.raises(SpinupError, match="not a GitHub repository"):
         await deploy(spinup, repo=repo)
+
+
+@pytest.mark.parametrize("command", ["build\u202e", "build\nhidden", "build" + " " * 200 + "hidden"])
+async def test_build_command_cannot_be_disguised(command: str, spinup: Spinup, host: DemoHost, user: User) -> None:
+    await host.create_zone(DOMAIN)
+    with pytest.raises(SpinupError, match="visible characters"):
+        await spinup.deploy_repo(DOMAIN, REPO, "main", command, "dist")
+    assert not user.pages

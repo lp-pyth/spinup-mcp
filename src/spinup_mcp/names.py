@@ -30,6 +30,13 @@ def parse_branch(value: str) -> str:
     return value
 
 
+def parse_setting(name: str, value: str) -> str:
+    """Build settings are shown to the user for approval, so they must look like what they are."""
+    if len(value) > 200 or not value.isprintable():
+        raise SpinupError(f"{name} must be one line of at most 200 visible characters.")
+    return value
+
+
 def project_name(domain: str) -> str:
     """The Cloudflare Pages project for a domain. Different domains can share one (a-b.com, a.b.com), so
     callers must check that an existing project really belongs to the domain."""

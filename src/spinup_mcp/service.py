@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from .approval import Action, ApprovalGate, Decision
 from .errors import SpinupError
-from .names import parse_branch, parse_domain, parse_repo, project_name
+from .names import parse_branch, parse_domain, parse_repo, parse_setting, project_name
 from .providers import Host, Project, Quote, Registrar, Zone
 
 MAX_DOMAINS = 25  # Porkbun's limit for one call
@@ -108,6 +108,8 @@ class Spinup:
 
     async def deploy_repo(self, domain: str, repo: str, branch: str, build_command: str, output_dir: str) -> Result:
         domain, (owner, name), branch = parse_domain(domain), parse_repo(repo), parse_branch(branch)
+        build_command = parse_setting("build_command", build_command)
+        output_dir = parse_setting("output_dir", output_dir)
         zone = await self._host.zone(domain)
         if not zone:
             raise SpinupError(f"{domain} is not on Cloudflare yet. Call connect_domain first.")
