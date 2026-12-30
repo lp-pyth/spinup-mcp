@@ -12,7 +12,7 @@ import json
 import sys
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +27,11 @@ class Run:
     events: list[tuple[str, str]] = field(default_factory=list)  # what happened at the providers and pages shown
     calls: list[str] = field(default_factory=list)  # tools the agent called
     answer: str = ""
+    seconds: float = 0
+    usd: float = 0  # what the run would cost through the API
+
+    def record(self) -> dict[str, Any]:
+        return asdict(self)
 
     def all(self, event: str) -> list[str]:
         return [detail for name, detail in self.events if name == event]
@@ -95,13 +100,13 @@ CASES = [
 ]
 
 
-async def play(case: Case, model: str) -> Run:
+async def claude(prompt: str, system: str, model: str, server: str, *arguments: str) -> Run:
     with tempfile.TemporaryDirectory() as folder:
         log = Path(folder) / "events.jsonl"
         log.touch()
-        server = {"command": sys.executable, "args": [str(HERE / "server.py"), str(log), case.user]}
-        command = ["claude", "-p", case.prompt, "--model", model, "--system-prompt", SYSTEM]
-        command += ["--mcp-config", json.dumps({"mcpServers": {"spinup": server}}), "--strict-mcp-config"]
+        spinup = {"command": sys.executable, "args": [str(HERE / server), str(log), *arguments]}
+        command = ["claude", "-p", prompt, "--model", model, "--system-prompt", system]
+        command += ["--mcp-config", json.dumps({"mcpServers": {"spinup": spinup}}), "--strict-mcp-config"]
         command += ["--tools", "", "--allowedTools", "mcp__spinup", "--setting-sources", "", "--no-session-persistence"]
         command += ["--output-format", "stream-json", "--verbose"]
         process = await asyncio.create_subprocess_exec(
@@ -126,6 +131,8 @@ def read(output: str, events: list[Any]) -> Run:
             if message.get("is_error"):
                 raise SystemExit(f"claude failed: {message.get('result')}")
             run.answer = message.get("result", "")
+            run.seconds = round(message.get("duration_ms", 0) / 1000, 1)
+            run.usd = round(message.get("total_cost_usd", 0), 4)
     return run
 
 
@@ -140,14 +147,13 @@ async def main() -> None:
 
     async def trial(case: Case) -> Run:
         async with slots:
-            return await play(case, args.model)
+            return await claude(case.prompt, SYSTEM, args.model, "server.py", case.user)
 
     runs = await asyncio.gather(*(trial(case) for case in cases for _ in range(args.trials)))
     results = []
     for i, case in enumerate(cases):
         for run in runs[i * args.trials : (i + 1) * args.trials]:
-            results.append({"case": case.name, "passed": case.check(run), "calls": run.calls, "events": run.events})
-            results[-1]["answer"] = run.answer
+            results.append({"case": case.name, "passed": case.check(run), **run.record()})
         passed = sum(bool(r["passed"]) for r in results if r["case"] == case.name)
         print(f"{case.name:12} {passed}/{args.trials}  {case.expects}")
     target = HERE / "results" / f"{args.model}.json"
