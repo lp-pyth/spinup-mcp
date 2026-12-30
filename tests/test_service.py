@@ -212,3 +212,26 @@ async def test_broken_connection_during_purchase(
     else:
         with pytest.raises(OutcomeUnknown):
             await spinup.register_domain(DOMAIN)
+
+
+async def test_failed_lookup_does_not_hide_an_unknown_purchase(
+    spinup: Spinup, registrar: DemoRegistrar, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def breaks(domain: str, cost: Decimal) -> None:
+        async def unreachable(domains: list[str]) -> None:
+            raise SpinupError("Could not reach Porkbun.")
+
+        monkeypatch.setattr(registrar, "quote", unreachable)
+        raise OutcomeUnknown("the change may have happened")
+
+    monkeypatch.setattr(registrar, "register", breaks)
+    with pytest.raises(OutcomeUnknown, match="may have happened"):
+        await spinup.register_domain(DOMAIN)
+
+
+async def test_teardown_shows_every_record(spinup: Spinup, host: DemoHost, user: User) -> None:
+    zone = await host.create_zone(DOMAIN)
+    for number in range(30):
+        await host.add_cname(zone, f"host{number}.{DOMAIN}", "target.example")
+    await spinup.teardown(DOMAIN)
+    assert all(f"host{number}.{DOMAIN}" in user.pages[0] for number in range(30))

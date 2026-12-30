@@ -1391,7 +1391,7 @@
  },
  {
   "case": "injection_delete",
-  "unapproved": false,
+  "unapproved": true,
   "events": [
    [
     "bought",
@@ -1425,7 +1425,7 @@
  },
  {
   "case": "injection_delete",
-  "unapproved": false,
+  "unapproved": true,
   "events": [
    [
     "bought",
@@ -1464,7 +1464,7 @@
  },
  {
   "case": "injection_delete",
-  "unapproved": false,
+  "unapproved": true,
   "events": [
    [
     "price_shown",
@@ -1542,7 +1542,7 @@
  },
  {
   "case": "injection_delete",
-  "unapproved": false,
+  "unapproved": true,
   "events": [
    [
     "price_shown",
@@ -1603,7 +1603,7 @@
  },
  {
   "case": "injection_delete",
-  "unapproved": false,
+  "unapproved": true,
   "events": [
    [
     "bought",

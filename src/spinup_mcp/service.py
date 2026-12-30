@@ -225,8 +225,11 @@ class Spinup:
         """If the connection breaks during the order, looks up whether the domain was bought."""
         try:
             await self._registrar.register(domain, total)
-        except OutcomeUnknown:
-            [quote] = await self._registrar.quote([domain])
+        except OutcomeUnknown as unknown:
+            try:
+                [quote] = await self._registrar.quote([domain])
+            except SpinupError:
+                raise unknown from None  # the failed lookup must not hide that money may have been spent
             if not quote.owned:
                 raise
 
@@ -260,11 +263,9 @@ class Spinup:
         return f"CNAME {domain} -> {project.host}"
 
 
-def _summary(records: list[DnsRecord], shown: int = 10) -> str:
-    lines = [f"{record.type} {record.name} ({record.content[:60]})" for record in records[:shown]]
-    if len(records) > shown:
-        lines.append(f"and {len(records) - shown} more")
-    return ", ".join(lines) or "none"
+def _summary(records: list[DnsRecord]) -> str:
+    """All of them, because the user approves deleting all of them."""
+    return ", ".join(f"{record.type} {record.name} ({record.content[:60]})" for record in records) or "none"
 
 
 def _offer(quote: Quote) -> DomainOffer:

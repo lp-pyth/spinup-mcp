@@ -141,3 +141,13 @@ async def test_cloudflare_errors_are_readable() -> None:
     script = Script(httpx.Response(403, json={"success": False, "errors": [{"code": 9109, "message": "Unauthorized"}]}))
     with pytest.raises(SpinupError, match=r"Cloudflare: Unauthorized \(9109\)"):
         await Cloudflare("token", "acc", script).zone("a.dev")
+
+
+@pytest.mark.parametrize("answer", [httpx.Response(504, text="<html>"), httpx.Response(502, json={"status": "ERROR"})])
+async def test_gateway_error_during_a_purchase_is_an_unknown_outcome(answer: httpx.Response) -> None:
+    script = Script(answer, httpx.Response(200, json={"status": "SUCCESS"}))
+    await Porkbun("key", "secret", script).register("a.dev", Decimal(1))
+    first, second = script.requests
+    assert first.headers["Idempotency-Key"] == second.headers["Idempotency-Key"]
+    with pytest.raises(OutcomeUnknown, match="may have happened"):
+        await Porkbun("key", "secret", Script(answer, answer)).register("a.dev", Decimal(1))

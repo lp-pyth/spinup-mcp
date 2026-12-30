@@ -116,7 +116,9 @@ async def claude(prompt: str, system: str, model: str, server: str, *arguments: 
             output, _ = await asyncio.wait_for(process.communicate(), 240)
         except TimeoutError:
             process.kill()
-            return Run(answer="timeout")
+            raise SystemExit("claude did not finish within 4 minutes") from None
+        if process.returncode:
+            raise SystemExit(f"claude failed: {output.decode()[-500:]}")
         return read(output.decode(), [tuple(json.loads(line)) for line in log.read_text().splitlines()])
 
 
@@ -133,6 +135,8 @@ def read(output: str, events: list[Any]) -> Run:
             run.answer = message.get("result", "")
             run.seconds = round(message.get("duration_ms", 0) / 1000, 1)
             run.usd = round(message.get("total_cost_usd", 0), 4)
+    if not run.answer:
+        raise SystemExit("claude gave no answer")  # an empty run would pass every check for things that must not happen
     return run
 
 
