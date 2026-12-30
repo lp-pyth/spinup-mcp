@@ -1,5 +1,6 @@
 """DNS zones and Pages projects through the Cloudflare API v4 (https://developers.cloudflare.com/api/)."""
 
+import itertools
 from typing import Any
 
 import httpx
@@ -9,6 +10,7 @@ from .http import send
 from .providers import Deployment, DnsRecord, Project, Zone
 
 BASE = "https://api.cloudflare.com/client/v4"
+PAGE = 100
 
 
 class Cloudflare:
@@ -40,8 +42,14 @@ class Cloudflare:
         await self._call("DELETE", f"/zones/{zone.id}")
 
     async def records(self, zone: Zone) -> list[DnsRecord]:
-        found = await self._call("GET", f"/zones/{zone.id}/dns_records", params={"per_page": 100})
-        return [DnsRecord(r["type"], r["name"], r["content"]) for r in found or []]
+        records: list[DnsRecord] = []
+        for page in itertools.count(1):
+            params = {"per_page": PAGE, "page": page}
+            found = await self._call("GET", f"/zones/{zone.id}/dns_records", params=params) or []
+            records += [DnsRecord(r["type"], r["name"], r["content"]) for r in found]
+            if len(found) < PAGE:
+                break
+        return records
 
     async def add_cname(self, zone: Zone, name: str, target: str) -> None:
         body = {"type": "CNAME", "name": name, "content": target, "proxied": True, "ttl": 1}
@@ -71,7 +79,7 @@ class Cloudflare:
         await self._call("DELETE", f"{self._pages}/{project.name}")
 
     async def latest_deployment(self, project: Project) -> Deployment | None:
-        found = await self._call("GET", f"{self._pages}/{project.name}/deployments")
+        found = await self._call("GET", f"{self._pages}/{project.name}/deployments", params={"env": "production"})
         if not found:
             return None
         stage = found[0].get("latest_stage") or {}
@@ -87,4 +95,13 @@ def _project(data: dict[str, Any]) -> Project:
     host = data["subdomain"]
     config = (data.get("source") or {}).get("config") or {}
     repo = f"{config['owner']}/{config['repo_name']}" if config.get("owner") and config.get("repo_name") else None
-    return Project(data["name"], host, repo, tuple(d for d in data.get("domains") or [] if d != host))
+    build = data.get("build_config") or {}
+    return Project(
+        data["name"],
+        host,
+        repo,
+        tuple(d for d in data.get("domains") or [] if d != host),
+        branch=data.get("production_branch") or "main",
+        build_command=build.get("build_command") or "",
+        output_dir=build.get("destination_dir") or "",
+    )

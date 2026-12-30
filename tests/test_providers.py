@@ -97,12 +97,16 @@ async def test_project() -> None:
         "subdomain": "a-dev-x1.pages.dev",
         "domains": ["a-dev-x1.pages.dev", "a.dev"],
         "source": {"type": "github", "config": {"owner": "octocat", "repo_name": "site"}},
+        "production_branch": "main",
+        "build_config": {"build_command": "npm run build", "destination_dir": "dist"},
     }
     script = Script(httpx.Response(404, json={"success": False, "errors": [{"code": 8000007}]}), cf(data))
     cloudflare = Cloudflare("token", "acc", script)
     assert await cloudflare.project("a-dev") is None
     project = await cloudflare.create_project("a-dev", "octocat", "site", "main", "npm run build", "dist")
-    assert project == Project("a-dev", "a-dev-x1.pages.dev", "octocat/site", ("a.dev",))
+    assert project == Project(
+        "a-dev", "a-dev-x1.pages.dev", "octocat/site", ("a.dev",), "main", "npm run build", "dist"
+    )
     assert script.body(1)["build_config"] == {"build_command": "npm run build", "destination_dir": "dist"}
     assert script.body(1)["source"]["config"]["repo_name"] == "site"
 
@@ -123,6 +127,14 @@ async def test_cname_and_deployment() -> None:
     latest = await cloudflare.latest_deployment(project)
     assert latest and (latest.stage, latest.status) == ("deploy", "success")
     assert await cloudflare.latest_deployment(project) is None
+    assert script.requests[1].url.params["env"] == "production"  # a preview must not count as live
+
+
+async def test_all_dns_records_are_read() -> None:
+    record = {"type": "A", "name": "a.dev", "content": "192.0.2.1"}
+    script = Script(cf([record] * 100), cf([record]))
+    assert len(await Cloudflare("token", "acc", script).records(ZONE)) == 101
+    assert [request.url.params["page"] for request in script.requests] == ["1", "2"]
 
 
 async def test_cloudflare_errors_are_readable() -> None:

@@ -25,7 +25,8 @@ class DemoRegistrar:
         if price is None:
             return Quote(domain, available=None)
         free = domain not in TAKEN and domain not in self.owned
-        return Quote(domain, free, price_per_year=Decimal(price), renewal_per_year=Decimal(price))
+        owned = domain in self.owned
+        return Quote(domain, free, price_per_year=Decimal(price), renewal_per_year=Decimal(price), owned=owned)
 
     async def register(self, domain: str, cost: Decimal) -> None:
         quote = self._quote(domain)
@@ -72,7 +73,7 @@ class DemoHost:
         return self.projects.get(name)
 
     async def create_project(self, name: str, owner: str, repo: str, branch: str, build: str, output: str) -> Project:
-        self.projects[name] = Project(name, f"{name}.pages.example", f"{owner}/{repo}", ())
+        self.projects[name] = Project(name, f"{name}.pages.example", f"{owner}/{repo}", (), branch, build, output)
         return self.projects[name]
 
     async def attach_domain(self, project: Project, domain: str) -> None:

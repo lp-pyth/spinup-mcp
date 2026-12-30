@@ -7,16 +7,16 @@ from typing import Literal
 from pydantic import BaseModel
 
 from .approval import Action, ApprovalGate, Decision
-from .errors import SpinupError
+from .errors import OutcomeUnknown, SpinupError
 from .names import parse_branch, parse_domain, parse_repo, parse_setting, project_name
-from .providers import Host, Project, Quote, Registrar, Zone
+from .providers import DnsRecord, Host, Project, Quote, Registrar, Zone
 
 MAX_DOMAINS = 25  # Porkbun's limit for one call
 
 
 class DomainOffer(BaseModel):
     domain: str
-    status: Literal["available", "taken", "premium", "no_answer"]
+    status: Literal["available", "taken", "premium", "already_yours", "no_answer"]
     price_usd: Decimal | None = None
     renewal_usd_per_year: Decimal | None = None
 
@@ -61,6 +61,8 @@ class Spinup:
         [quote] = await self._registrar.quote([domain])
         total = quote.total
         offer = _offer(quote)
+        if offer.status == "already_yours":
+            raise SpinupError(f"{domain} is already in the user's account. Call connect_domain to go on.")
         if offer.status != "available" or total is None:
             raise SpinupError(f"{domain} cannot be registered: {offer.status.replace('_', ' ')}.")
         if total > self._max_price:
@@ -82,7 +84,7 @@ class Spinup:
         )
         if stop := await self._stop(action):
             return stop
-        await self._registrar.register(domain, total)
+        await self._buy(domain, total)
         steps = [Step(name="Register domain", ok=True, detail=f"{domain} for ${total:.2f}")]
         await _run(steps, "Connect to Cloudflare", self._connect(domain, await self._try_zone(domain)))
         return _finish(steps, "The domain is registered.", "The domain is registered. Call connect_domain to finish.")
@@ -92,7 +94,7 @@ class Spinup:
         zone = await self._host.zone(domain)
         current = await self._registrar.nameservers(domain)
         if zone and set(zone.nameservers) == set(current):
-            return Result(status="done", message=f"{domain} already uses Cloudflare.")
+            return Result(status="done", message=f"{domain} already points to Cloudflare (zone: {zone.status}).")
         action = Action(
             title=f"Move DNS of {domain} to Cloudflare?",
             details=(("Nameservers now", ", ".join(current) or "none"),),
@@ -119,6 +121,18 @@ class Spinup:
                 f"The Pages project {project.name} already exists for {project.repo or 'direct uploads'}. "
                 "It was left as it is."
             )
+        if project and project.domains and domain not in project.domains:
+            raise SpinupError(f"The Pages project {project.name} already serves {', '.join(project.domains)}.")
+        if project and (project.branch, project.build_command, project.output_dir) != (
+            branch,
+            build_command,
+            output_dir,
+        ):
+            raise SpinupError(
+                f"{project.name} is already set up with branch {project.branch!r}, build command "
+                f"{project.build_command!r} and folder {project.output_dir!r}. Spinup does not change these: the user "
+                "can do it in the Cloudflare dashboard."
+            )
         action = Action(
             title=f"Publish {owner}/{name} at {domain}?",
             details=(
@@ -135,7 +149,10 @@ class Spinup:
         if not project:
             create = self._host.create_project(project_name(domain), owner, name, branch, build_command, output_dir)
             if not await _run(steps, "Create Pages project", _describe(create)):
-                hint = "Cloudflare needs access to the repository: Workers & Pages > Create > Connect to Git."
+                hint = (
+                    "The project was not created, see the failed step. If Cloudflare cannot find the repository, "
+                    "the user has to give it access: Workers & Pages > Create > Connect to Git."
+                )
                 return _finish(steps, "", hint)
             project = await self._host.project(project_name(domain))
         if not project:
@@ -172,7 +189,7 @@ class Spinup:
         details = [("Pages project", project.name if project else "none")]
         if others:
             details.append(("Also goes offline", ", ".join(others)))
-        details.append(("DNS records", f"{len(records)}{' or more' if len(records) >= 100 else ''}"))
+        details.append(("DNS records deleted", _summary(records)))
         action = Action(
             title=f"Take {domain} offline?",
             details=tuple(details),
@@ -201,8 +218,17 @@ class Spinup:
         return Result(
             status="waiting_for_approval",
             message="A page in the user's browser asks for approval. Tell them, then call this tool again with "
-            "the same arguments.",
+            "the same arguments. It waits for the click, so repeat this until you get another answer.",
         )
+
+    async def _buy(self, domain: str, total: Decimal) -> None:
+        """If the connection breaks during the order, looks up whether the domain was bought."""
+        try:
+            await self._registrar.register(domain, total)
+        except OutcomeUnknown:
+            [quote] = await self._registrar.quote([domain])
+            if not quote.owned:
+                raise
 
     async def _own_project(self, domain: str) -> Project | None:
         project = await self._host.project(project_name(domain))
@@ -234,9 +260,18 @@ class Spinup:
         return f"CNAME {domain} -> {project.host}"
 
 
+def _summary(records: list[DnsRecord], shown: int = 10) -> str:
+    lines = [f"{record.type} {record.name} ({record.content[:60]})" for record in records[:shown]]
+    if len(records) > shown:
+        lines.append(f"and {len(records) - shown} more")
+    return ", ".join(lines) or "none"
+
+
 def _offer(quote: Quote) -> DomainOffer:
-    status: Literal["available", "taken", "premium", "no_answer"]
-    if quote.available is None:
+    status: Literal["available", "taken", "premium", "already_yours", "no_answer"]
+    if quote.owned:
+        status = "already_yours"
+    elif quote.available is None:
         status = "no_answer"
     elif not quote.available:
         status = "taken"

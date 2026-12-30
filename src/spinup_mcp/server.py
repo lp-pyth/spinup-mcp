@@ -21,7 +21,8 @@ INSTRUCTIONS = """\
 Spinup puts a GitHub repository online at its own domain. Usual order: check_domains, register_domain (or
 connect_domain for a domain the user already has at Porkbun), deploy_repo, get_status.
 Tools that change something open a page in the user's browser, where only the user can approve. If a tool returns
-waiting_for_approval, tell the user and call it again with the same arguments. API keys are set in the MCP client's
+waiting_for_approval, tell the user and call it again with the same arguments. Each call waits for the click, so keep
+calling until the answer is something else; the page stays open for 10 minutes. API keys are set in the MCP client's
 configuration; never ask for them in the chat."""
 
 READ = ToolAnnotations(read_only_hint=True, open_world_hint=True)

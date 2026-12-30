@@ -42,6 +42,8 @@ async def main(browser: bool) -> None:
                     answer = result.structured_content or {}
                     if answer.get("status") != "waiting_for_approval":
                         break
+                if result.is_error or answer.get("status", "done") != "done":
+                    raise SystemExit(f"{tool} failed: {result.content}")
                 print(json.dumps(answer.get("result", answer), indent=2))
     finally:
         gate.close()

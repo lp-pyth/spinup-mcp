@@ -4,7 +4,7 @@ from decimal import Decimal
 import pytest
 
 from spinup_mcp.demo import CLOUDFLARE_NS, PRICES, DemoHost, DemoRegistrar
-from spinup_mcp.errors import SpinupError
+from spinup_mcp.errors import OutcomeUnknown, SpinupError
 from spinup_mcp.providers import DnsRecord, Project, Quote
 from spinup_mcp.service import Result, Spinup
 
@@ -112,7 +112,7 @@ async def test_connect_shows_what_is_replaced(spinup: Spinup, registrar: DemoReg
     registrar.owned[DOMAIN] = ("ns1.old.example",)
     await spinup.connect_domain(DOMAIN)
     assert "ns1.old.example" in user.pages[0]
-    assert (await spinup.connect_domain(DOMAIN)).message.endswith("already uses Cloudflare.")
+    assert (await spinup.connect_domain(DOMAIN)).message.endswith("already points to Cloudflare (zone: active).")
     assert len(user.pages) == 1
 
 
@@ -145,7 +145,8 @@ async def test_teardown_warns_about_everything_affected(spinup: Spinup, host: De
     host.dns[zone.id].append(DnsRecord("MX", DOMAIN, "mail.example"))
     host.projects["my-site-dev"] = Project("my-site-dev", "x.pages.example", None, (DOMAIN, "shop.example"))
     assert (await spinup.teardown(DOMAIN)).status == "done"
-    assert "shop.example" in user.pages[0] and "Email for this domain" in user.pages[0]
+    assert "shop.example" in user.pages[0] and "MX my-site.dev (mail.example)" in user.pages[0]
+    assert "Email for this domain" in user.pages[0]
 
 
 @pytest.mark.parametrize("domain", ["", "localhost", "a/../b.com", "a.com?x=1", "-a.com", "a..com", "ä.com", "a.com/x"])
@@ -168,3 +169,46 @@ async def test_build_command_cannot_be_disguised(command: str, spinup: Spinup, h
     with pytest.raises(SpinupError, match="visible characters"):
         await spinup.deploy_repo(DOMAIN, REPO, "main", command, "dist")
     assert not user.pages
+
+
+@pytest.mark.parametrize("change", [{"branch": "dev"}, {"build_command": "make"}, {"output_dir": "public"}], ids=str)
+async def test_changed_settings_are_not_silently_ignored(
+    change: dict[str, str], spinup: Spinup, host: DemoHost, user: User
+) -> None:
+    await host.create_zone(DOMAIN)
+    settings = {"branch": "main", "build_command": "npm run build", "output_dir": "dist"}
+    await spinup.deploy_repo(DOMAIN, REPO, **settings)
+    with pytest.raises(SpinupError, match="already set up with"):
+        await spinup.deploy_repo(DOMAIN, REPO, **{**settings, **change})
+    assert len(user.pages) == 1
+
+
+async def test_deploy_does_not_join_another_site(spinup: Spinup, host: DemoHost, user: User) -> None:
+    await host.create_zone("a-b.com")
+    await host.create_zone("a.b.com")
+    await deploy(spinup, "a-b.com")
+    with pytest.raises(SpinupError, match=r"already serves a-b\.com"):
+        await deploy(spinup, "a.b.com")
+    assert host.projects["a-b-com"].domains == ("a-b.com",) and len(user.pages) == 1
+
+
+@pytest.mark.parametrize("bought", [True, False])
+async def test_broken_connection_during_purchase(
+    bought: bool, spinup: Spinup, registrar: DemoRegistrar, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order = registrar.register
+
+    async def breaks(domain: str, cost: Decimal) -> None:
+        if bought:
+            await order(domain, cost)
+        raise OutcomeUnknown("the change may have happened")
+
+    monkeypatch.setattr(registrar, "register", breaks)
+    if bought:
+        assert (await spinup.register_domain(DOMAIN)).status == "done"
+        assert registrar.owned[DOMAIN] == CLOUDFLARE_NS
+        with pytest.raises(SpinupError, match="Call connect_domain"):
+            await spinup.register_domain(DOMAIN)
+    else:
+        with pytest.raises(OutcomeUnknown):
+            await spinup.register_domain(DOMAIN)

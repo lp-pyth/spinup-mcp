@@ -66,4 +66,5 @@ def _quote(domain: str, answer: dict[str, Any] | None) -> Quote:
         price_per_year=Decimal(answer["price"]) if answer.get("price") else None,
         renewal_per_year=Decimal(renewal) if renewal else None,
         years=int(answer.get("minDuration") or 1),
+        owned=answer.get("inYourAccount") is True,
     )

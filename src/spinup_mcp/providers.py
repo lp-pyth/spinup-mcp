@@ -14,6 +14,7 @@ class Quote:
     price_per_year: Decimal | None = None
     renewal_per_year: Decimal | None = None
     years: int = 1
+    owned: bool = False  # already in the user's account
 
     @property
     def total(self) -> Decimal | None:
@@ -40,6 +41,9 @@ class Project:
     host: str  # the free *.pages.dev address
     repo: str | None  # "owner/name", or None if not connected to Git
     domains: tuple[str, ...]
+    branch: str = "main"
+    build_command: str = ""
+    output_dir: str = ""
 
 
 @dataclass(frozen=True)

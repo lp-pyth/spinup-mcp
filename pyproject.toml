@@ -25,11 +25,12 @@ line-length = 120
 select = ["ASYNC", "B", "E", "F", "I", "RUF", "S", "SIM", "UP"]
 
 [tool.ruff.lint.per-file-ignores]
+"evals/*" = ["S603"]
 "tests/*" = ["ASYNC110", "ASYNC210", "S101", "S105", "S106"]
 
 [tool.mypy]
 strict = true
-files = ["src", "tests", "demo.py"]
+files = ["src", "tests", "demo.py", "evals"]
 
 [tool.pytest.ini_options]
 anyio_mode = "auto"
