@@ -1,0 +1,14 @@
+# Secrets never belong here: Spinup reads its keys from environment variables only.
+.env
+.env.*
+*.env
+*.pem
+*.key
+
+__pycache__/
+.venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+dist/
+.DS_Store
