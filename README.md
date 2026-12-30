@@ -4,6 +4,8 @@ An MCP server that lets an AI agent put a GitHub repository online at its own do
 
 <img src="docs/approval.png" width="560" alt="Approval page asking to buy my-side-project.dev for $12.87, with price, renewal, payment source and the buttons Decline and Buy">
 
+I built the first version in spring 2026 and used it for my own projects: it bought real domains and published working landing pages on Cloudflare, which sent their usage analytics to a backend. This repository is a rewrite with a stricter approval step.
+
 ## Try it without keys or costs
 
 Needs [uv](https://docs.astral.sh/uv/).
@@ -107,7 +109,7 @@ Keys are read from environment variables only. No tool accepts one, so they neve
 
 ## Limits
 
-- The clients for Porkbun and Cloudflare are tested against scripted answers in the format of their API documentation. This version has not made a real purchase or deployment yet.
+- The clients for Porkbun and Cloudflare are tested against scripted answers in the format of their API documentation. The first version made real purchases and deployments, this rewrite has not yet.
 - An agent that can also run commands on your computer could look for the approval page there. Spinup is no sandbox.
 - One registrar, one host, GitHub only, and the approval page needs a browser on the same computer.
 
